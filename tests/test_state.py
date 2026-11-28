@@ -120,3 +120,16 @@ def test_connection_errors_are_explained_without_secrets():
     for msg, expect in cases.items():
         out = explain_connection_error(Exception(msg + " " + url))
         assert expect in out and "Secret123" not in out and "postgresql://" not in out
+
+
+def test_connection_check_finds_common_mistakes():
+    from retail_intel.platform.state import diagnose_connection
+    good = "postgresql://postgres.abcdefghijkl:Pass123@aws-1-ap-northeast-1.pooler.supabase.com:5432/postgres"
+    bad = {"postgresql://postgres.abcdefghijkl:[Pass123]@aws-1-ap-northeast-1.pooler.supabase.com:5432/postgres": "square brackets",
+           good + "\n": "start or end",
+           "postgresql://postgres:Pass123@db.abcdefghijkl.supabase.co:5432/postgres": "Supabase pooler",
+           good.replace("Pass123", "Pa@ss123"): "exactly one @"}
+    for url, expect in bad.items():
+        lines = diagnose_connection(url, timeout=0.5)
+        assert any(not ok and expect in text for ok, text in lines), (url, lines)
+        assert all("Pass123" not in text and "Pa@ss" not in text for _, text in lines)     # never shows the password

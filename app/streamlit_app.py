@@ -30,7 +30,7 @@ from retail_intel.config import DB_PATH
 from retail_intel.metrics.common import as_of
 from retail_intel.platform.catalog import active_agents, load_client, load_templates
 from retail_intel.platform.registry import load_plugins
-from retail_intel.platform.state import StateStore, explain_connection_error
+from retail_intel.platform.state import StateStore, diagnose_connection, explain_connection_error
 
 import views
 from style import apply_style, sidebar_brand
@@ -78,8 +78,9 @@ def state_store(client_id: str, secret_fingerprint: str):
         c.close()
         return s, f"History saved permanently · {sum(n.values())} records restored"
     except Exception as e:                                   # the app must still open if Supabase is down
-        hint = "the string still contains [YOUR-PASSWORD]" if "YOUR-PASSWORD" in os.environ.get("SUPABASE_DB_URL", "") \
-            else explain_connection_error(e)
+        _u = os.environ.get("SUPABASE_DB_URL", "")
+        hint = ("the string still contains [YOUR-PASSWORD]" if "YOUR-PASSWORD" in _u else
+                "remove the [ ] brackets around the password" if "[" in _u or "]" in _u else explain_connection_error(e))
         return None, f"History not saved: {hint}."
 
 
@@ -129,6 +130,20 @@ PAGES = {
 views.S.__dict__.update(conn=conn, today=as_of(conn), client=client, templates=templates, agents=agents, by_id=by_id,
                         persist=persist, briefing=lambda: _briefing(version), db_path=str(DB_PATH), pages=PAGES)
 
+if store is None and _url:                      # a history store is configured but not working: help find out why
+    with st.sidebar.expander("Check history connection"):
+        if st.button("Run the check", key="diag_conn"):
+            for ok, line in diagnose_connection(_url):
+                st.markdown((":green[OK] " if ok else ":red[Problem] ") + line)
+            try:
+                StateStore(_url, client.id).ensure()
+                st.success("Connected. Reboot the app (Manage app, then Reboot) to start saving history.")
+            except Exception as e:
+                st.error(f"Database said: {explain_connection_error(e)}")
+                detail = str(e)
+                for secret in {_url, _url.split("@")[0]}:
+                    detail = detail.replace(secret, "***")
+                st.caption(detail[:300])
 sidebar_brand(client.name, f"Data through {views.S.today} · {len(agents)} agents  \n{store_note}",
               str(HERE / "logo.svg"), str(HERE / "logo_icon.svg"))
 nav = st.navigation({

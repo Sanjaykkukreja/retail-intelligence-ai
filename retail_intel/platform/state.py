@@ -188,3 +188,49 @@ def explain_connection_error(e: Exception) -> str:
     if "[your-password]" in m or "your-password" in m:
         return "the string still contains [YOUR-PASSWORD]; replace it, brackets included, with your password"
     return f"{type(e).__name__} (send this word to Claude)"
+
+
+def diagnose_connection(url: str, timeout: float = 4.0) -> list[tuple[bool, str]]:
+    """Step-by-step check of a Postgres connection string, for the owner. Never returns the password.
+    Each line is (ok, what was checked)."""
+    import socket
+    from urllib.parse import unquote, urlsplit
+
+    out: list[tuple[bool, str]] = []
+    raw = url or ""
+    out.append((raw == raw.strip(), "no spaces or line breaks at the start or end"))
+    out.append((not any(c in raw.strip() for c in " \n\r\t"), "no spaces or line breaks inside the string"))
+    if "[" in raw or "]" in raw:
+        return out + [(False, "the string contains [ or ] - remove the square brackets around the password "
+                              "(they were only a placeholder in Supabase's example)")]
+    try:
+        u = urlsplit(raw.strip())
+    except ValueError as e:
+        return out + [(False, f"the string could not be read as an address ({e})")]
+    out.append((u.scheme in ("postgresql", "postgres"), f"starts with postgresql:// (found '{u.scheme}://')"))
+    user = unquote(u.username or "")
+    out.append((bool(user), f"user name present ('{user[:9]}{'...' if len(user) > 9 else ''}')"))
+    pw = unquote(u.password or "")
+    out.append((bool(pw), "password present"))
+    out.append(("[" not in pw and "]" not in pw and "YOUR-PASSWORD" not in pw.upper(),
+                "password has no [ ] brackets and is not the placeholder"))
+    out.append((raw.strip().count("@") == 1, f"exactly one @ in the string (found {raw.strip().count('@')})"))
+    try:
+        host, port = u.hostname or "", u.port or 5432
+    except ValueError as e:
+        return out + [(False, f"the port number could not be read ({e})")]
+    out.append((host.endswith("pooler.supabase.com"), f"address is a Supabase pooler ('{host}')"))
+    if "pooler.supabase.com" in host:
+        out.append((user.startswith("postgres.") and len(user) > 12, "pooler user looks like postgres.<project id>"))
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        fams = sorted({"IPv4" if i[0] == socket.AF_INET else "IPv6" for i in infos})
+        out.append((True, f"address found on the internet ({', '.join(fams)})"))
+    except OSError as e:
+        return out + [(False, f"address NOT found: '{host}' ({e.__class__.__name__}: {e})")]
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            out.append((True, f"port {port} answers"))
+    except OSError as e:
+        out.append((False, f"port {port} did not answer ({e.__class__.__name__})"))
+    return out
