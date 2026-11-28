@@ -34,8 +34,8 @@ apply_style()
 try:
     for _k in ("ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_ROUTER_MODEL", "AGENT_PROVIDER", "OPENAI_API_KEY",
                "OPENAI_MODEL", "CLIENT_CONFIG_TOML", "SUPABASE_DB_URL"):
-        if _k in st.secrets and not os.environ.get(_k):
-            os.environ[_k] = str(st.secrets[_k])
+        if _k in st.secrets:
+            os.environ[_k] = str(st.secrets[_k])        # always take the latest value from Secrets
 except Exception:  # no secrets configured (e.g. on a laptop) - fine
     pass
 
@@ -57,8 +57,9 @@ client = load_client()
 
 
 @st.cache_resource(show_spinner="Loading saved history...")
-def state_store(client_id: str):
-    """Once per app start: connect to Supabase (if configured) and bring back everything people did."""
+def state_store(client_id: str, secret_fingerprint: str):
+    """Once per app start, and again whenever the SUPABASE_DB_URL secret changes (the fingerprint is part of the
+    cache key, so adding or fixing the secret takes effect without a reboot): connect and restore history."""
     s = StateStore.from_env(client_id)
     if s is None:
         return None, "History is not saved permanently yet."
@@ -72,7 +73,9 @@ def state_store(client_id: str):
         return None, f"History store unreachable ({type(e).__name__}); this session is not saved."
 
 
-store, store_note = state_store(client.id)
+import hashlib
+_url = os.environ.get("SUPABASE_DB_URL", "").strip()
+store, store_note = state_store(client.id, hashlib.sha256(_url.encode()).hexdigest()[:12] if _url else "")
 
 
 def persist():
