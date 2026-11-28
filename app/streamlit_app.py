@@ -14,6 +14,14 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
+# Streamlit Cloud re-runs this file after a push but keeps our other code in memory. If any of it changed on disk,
+# drop the old copies so the new code is loaded (otherwise a push can break the app until a reboot).
+_code_mtime = max(f.stat().st_mtime for d in (HERE.parent / "retail_intel", HERE) for f in d.rglob("*.py"))
+if getattr(sys, "_ri_code_mtime", None) != _code_mtime:      # also true on the first run: harmless, nothing loaded yet
+    for _m in [m for m in sys.modules if m.split(".")[0] in ("retail_intel", "views", "style")]:
+        del sys.modules[_m]
+sys._ri_code_mtime = _code_mtime
+
 import streamlit as st
 
 from retail_intel import db
