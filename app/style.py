@@ -1,6 +1,7 @@
 """Look and feel: one small design system for every page.
 
-Calm and minimal: Inter type, a warm off-white page, white cards with hairline borders, one deep-green accent,
+Calm and minimal: Inter type, a warm off-white page, white cards with hairline borders, near-black text and one
+orange accent,
 generous spacing. Colours live in one place (TOKENS) so a client can be given their own accent later.
 """
 from __future__ import annotations
@@ -11,10 +12,10 @@ import streamlit as st
 
 TOKENS = dict(
     bg="#FAFAF8", surface="#FFFFFF", sidebar="#F2F1ED", text="#1A1A18", muted="#6B6A65", faint="#9A988F",
-    border="#E6E4DE", accent="#1F6F5C", accent_soft="#E7F0EC", danger="#B42318", danger_soft="#FDECEA",
-    warn="#B54708", warn_soft="#FEF3E2", ok="#1F6F5C", ok_soft="#E7F0EC",
+    border="#E6E4DE", accent="#E8590C", accent_dark="#C2410C", accent_soft="#FDEBDD", danger="#B42318", danger_soft="#FDECEA",
+    warn="#B54708", warn_soft="#FEF3E2", ok="#1F7A4D", ok_soft="#E6F2EB",
 )
-CHART = ["#1F6F5C", "#9DB9AF", "#C98A4B", "#6B6A65"]
+CHART = ["#E8590C", "#8A8983", "#F4A46C", "#2B2B28"]
 
 _CSS = """
 <style>
@@ -45,7 +46,11 @@ div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVert
 /* controls */
 .stButton > button, .stDownloadButton > button { border-radius: 9px; border: 1px solid {border}; font-weight: 500; padding: 0.35rem 0.9rem; }
 .stButton > button:hover { border-color: {accent}; color: {accent}; }
-.stButton > button[kind="primary"] { background: {accent}; border-color: {accent}; color: #fff; }
+.stButton > button[kind="primary"], button[data-testid="stBaseButton-primary"] {
+    background: {accent} !important; border-color: {accent} !important; color: #fff !important; }
+.stButton > button[kind="primary"] *, button[data-testid="stBaseButton-primary"] * { color: #fff !important; }
+.stButton > button[kind="primary"]:hover, button[data-testid="stBaseButton-primary"]:hover {
+    background: {accent_dark} !important; border-color: {accent_dark} !important; color: #fff !important; }
 [data-testid="stTabs"] button[role="tab"] p { font-size: 0.92rem; font-weight: 500; }
 [data-testid="stChatInput"] textarea { font-size: 0.97rem; }
 [data-testid="stChatMessage"] { background: transparent; }
@@ -67,6 +72,24 @@ div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVert
 .ri-chat-empty { text-align: center; margin: 3.5rem 0 1.5rem 0; }
 .ri-chat-empty .ri-hero { font-size: 1.9rem; }
 footer, [data-testid="stDecoration"] { display: none; }
+
+/* logo: larger than Streamlit's "large" */
+img[data-testid="stSidebarLogo"], [data-testid="stSidebarHeader"] img, img[data-testid="stLogo"] {
+    height: 2.6rem !important; max-width: 15rem !important; }
+[data-testid="stSidebarHeader"] { padding-top: 1.1rem; padding-bottom: 0.6rem; }
+
+/* top bar: solid, so the menu button never sits on top of page text */
+header[data-testid="stHeader"] { background: {bg}; border-bottom: 1px solid {border}; height: 3.2rem; }
+[data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapsedControl"] {
+    margin-top: 0.15rem; border-radius: 9px; }
+
+/* phones: more room under the top bar, slightly smaller headings, cards full width */
+@media (max-width: 640px) {
+    .block-container { padding-top: 4.4rem; padding-left: 1rem; padding-right: 1rem; }
+    h1 { font-size: 1.45rem !important; }
+    .ri-sub { font-size: 0.92rem; }
+    [data-testid="stMetricValue"] { font-size: 1.25rem !important; }
+}
 </style>
 """
 
