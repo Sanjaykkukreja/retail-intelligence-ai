@@ -104,10 +104,17 @@ def control_tower(conn, agents: list[AgentTemplate], company_kpis: list[str] | N
     rows = []
     for t in agents:
         ns = kpi_values(conn, [t.north_star])[0] if t.north_star else None
-        sc = scorecard(recs[recs["agent"] == t.id])
+        oversees_all = "*" in t.finding_types          # the chief of staff answers for every decision, not just its own
+        sc = scorecard(recs if oversees_all else recs[recs["agent"] == t.id])
         act = agent_activity(conn, t.id)
+        if oversees_all and t.guardrails:               # its north star already is the rupees waiting: show a guardrail
+            g = kpi_values(conn, [t.guardrails[0]])[0]
+            second_label, second_value = g["label"], g["text"]
+        else:
+            second_label, second_value = "Rupees waiting on you", fmt_value(sc["rupees_waiting"], "inr")
         rows.append(dict(agent_id=t.id, agent=t.name, role=t.role, autonomy=t.autonomy_label,
                          north_star=ns["label"] if ns else "", north_star_value=ns["text"] if ns else "",
+                         second_label=second_label, second_value=second_value, oversees_all=oversees_all,
                          decisions_waiting=sc["proposed"], rupees_waiting=sc["rupees_waiting"],
                          acceptance_pct=sc["acceptance_pct"], done=sc["done"], questions=act["questions"],
                          ai_cost_usd=act["cost_usd"]))

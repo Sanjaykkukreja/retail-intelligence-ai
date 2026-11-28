@@ -93,11 +93,12 @@ def page_control_tower():
                     card_title(a["agent"], a["role"])
                     acc = "no decisions yet" if pd.isna(a["acceptance_pct"]) else f"{a['acceptance_pct']:.0f}% advice accepted"
                     waiting = int(a["decisions_waiting"])
-                    pills((a["autonomy"], ""), (f"{waiting} waiting", "warn" if waiting else "ok"), (acc, ""))
+                    pills((a["autonomy"], ""), (f"{waiting} waiting" + (" (all agents)" if a["oversees_all"] else ""),
+                                                "warn" if waiting else "ok"), (acc, ""))
                     c1, c2 = st.columns(2)
                     c1.metric(a["north_star"], a["north_star_value"])
-                    c2.metric("Rupees waiting on you", fmt_value(a["rupees_waiting"], "inr"))
-                    b1, b2, _ = st.columns([1, 1, 1])
+                    c2.metric(a["second_label"], a["second_value"])
+                    b1, b2, _ = st.columns([1.4, 1, 3])
                     if b1.button("Dashboard", key=f"ct_d_{a['agent_id']}"):
                         go("Role dashboards", dash_agent=a["agent_id"])
                     if b2.button("Ask", key=f"ct_a_{a['agent_id']}", type="primary"):

@@ -184,7 +184,12 @@ def test_control_tower_and_role_dashboard(pdb):
     ag = active_agents()
     ct = control_tower(conn, ag)
     assert list(ct["agents"]["agent_id"]) == [a.id for a in ag]
-    assert ct["agents"]["decisions_waiting"].sum() == len(ct["waiting"])     # every waiting decision has an owner
+    spec = ct["agents"][~ct["agents"]["oversees_all"]]
+    owned = ct["waiting"]["agent"].isin(spec["agent_id"]).sum()
+    assert spec["decisions_waiting"].sum() == owned                          # specialists count their own decisions
+    cos = ct["agents"][ct["agents"]["oversees_all"]].iloc[0]
+    assert cos["decisions_waiting"] == len(ct["waiting"])                    # the chief of staff sees all of them
+    assert cos["second_label"] != "Rupees waiting on you"                    # no number shown twice on one card
     d = agent_dashboard(conn, ag[1], ag, Toolbox(pdb))
     assert d["north_star"]["name"] == "stockout_lost_sales"
     assert all(t["error"] is None and len(t["rows"]) for t in d["tables"])
