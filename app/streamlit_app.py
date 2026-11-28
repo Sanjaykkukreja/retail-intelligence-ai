@@ -22,7 +22,7 @@ from retail_intel.config import DB_PATH
 from retail_intel.metrics.common import as_of
 from retail_intel.platform.catalog import active_agents, load_client, load_templates
 from retail_intel.platform.registry import load_plugins
-from retail_intel.platform.state import StateStore
+from retail_intel.platform.state import StateStore, explain_connection_error
 
 import views
 from style import apply_style, sidebar_brand
@@ -70,7 +70,9 @@ def state_store(client_id: str, secret_fingerprint: str):
         c.close()
         return s, f"History saved permanently · {sum(n.values())} records restored"
     except Exception as e:                                   # the app must still open if Supabase is down
-        return None, f"History store unreachable ({type(e).__name__}); this session is not saved."
+        hint = "the string still contains [YOUR-PASSWORD]" if "YOUR-PASSWORD" in os.environ.get("SUPABASE_DB_URL", "") \
+            else explain_connection_error(e)
+        return None, f"History not saved: {hint}."
 
 
 import hashlib

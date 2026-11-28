@@ -13,11 +13,13 @@ from retail_intel.platform.questions import request_promotion
 from retail_intel.platform.state import StateStore
 from tests import pg_shim
 
-pytestmark = pytest.mark.skipif(not pg_shim.available(), reason="no local Postgres server")
+needs_pg = pytest.mark.skipif(not pg_shim.available(), reason="no local Postgres server")
 
 
 @pytest.fixture()
 def store():
+    if not pg_shim.available():
+        pytest.skip("no local Postgres server")
     name = pg_shim.make_db("ria_test")
     s = StateStore("test", "glowbasket", connect=lambda url: pg_shim.Connection(name))
     s.ensure()
@@ -30,6 +32,7 @@ def fresh(world, tmp_path, name):
     return str(p)
 
 
+@needs_pg
 def test_everything_people_did_survives_a_redeploy(world, tmp_path, store):
     p1 = fresh(world, tmp_path, "before.db")
     conn = db.connect(p1)
@@ -66,6 +69,7 @@ def test_everything_people_did_survives_a_redeploy(world, tmp_path, store):
     c2.close()
 
 
+@needs_pg
 def test_saves_only_what_is_new(world, tmp_path, store):
     p = fresh(world, tmp_path, "inc.db")
     conn = db.connect(p)
@@ -77,6 +81,7 @@ def test_saves_only_what_is_new(world, tmp_path, store):
     conn.close()
 
 
+@needs_pg
 def test_clients_are_kept_apart(world, tmp_path, store):
     p = fresh(world, tmp_path, "a.db")
     conn = db.connect(p)
@@ -88,6 +93,7 @@ def test_clients_are_kept_apart(world, tmp_path, store):
     assert dict((c, n) for c, n, _ in store.spend())["glowbasket"] in ("1", 1)
 
 
+@needs_pg
 def test_an_outage_does_not_lose_or_duplicate(world, tmp_path, store):
     p = fresh(world, tmp_path, "o.db")
     conn = db.connect(p)
@@ -101,3 +107,16 @@ def test_an_outage_does_not_lose_or_duplicate(world, tmp_path, store):
     store.save(conn)                                           # sending the same rows again creates no duplicates
     c2 = db.connect(fresh(world, tmp_path, "o2.db"))
     assert StateStore("test", "glowbasket", connect=store._connect).restore(c2)["agent_runs"] == 1
+
+
+def test_connection_errors_are_explained_without_secrets():
+    from retail_intel.platform.state import explain_connection_error
+    url = "postgresql://postgres.abcd:Secret123@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
+    cases = {'FATAL:  password authentication failed for user "postgres"': "wrong database password",
+             "FATAL:  Tenant or user not found": "wrong user or region",
+             "could not translate host name \"db.xyz.supabase.co\" to address": "server address",
+             "connection to server failed: Network is unreachable": "Direct connection string",
+             "connection timeout expired": "did not answer in time"}
+    for msg, expect in cases.items():
+        out = explain_connection_error(Exception(msg + " " + url))
+        assert expect in out and "Secret123" not in out and "postgresql://" not in out

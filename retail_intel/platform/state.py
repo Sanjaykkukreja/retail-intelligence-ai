@@ -162,3 +162,29 @@ def _ensure_local_tables(conn) -> None:
     from ..agent.memory import ensure as ensure_messages
     ensure_recs(conn)
     ensure_messages(conn)
+
+
+def explain_connection_error(e: Exception) -> str:
+    """Plain-words reason a connection failed. Never includes the connection string or password."""
+    m = str(e).lower()
+    checks = [
+        (("password authentication failed", "authentication failed"),
+         "wrong database password (check the password in SUPABASE_DB_URL; reset it in Supabase if unsure)"),
+        (("tenant or user not found", "tenant/user"),
+         "wrong user or region in the string (copy the Session pooler string again; the user looks like postgres.abcd1234)"),
+        (("could not translate host name", "name or service not known", "nodename nor servname"),
+         "the server address in the string is wrong (copy the Session pooler string again)"),
+        (("network is unreachable", "cannot assign requested address"),
+         "this looks like the Direct connection string; use the Session pooler one instead"),
+        (("timeout", "timed out"), "the database did not answer in time (is the Supabase project paused or still starting?)"),
+        (("invalid dsn", "missing \"=\"", "invalid connection option", "invalid integer value", "invalid port"),
+         "the string is not complete (check it is on one line, with quotes at both ends)"),
+        (("ssl",), "a secure-connection problem; copy the Session pooler string again"),
+        (("no module named",), "the database driver is not installed (requirements.txt)"),
+    ]
+    for needles, reason in checks:
+        if any(n in m for n in needles):
+            return reason
+    if "[your-password]" in m or "your-password" in m:
+        return "the string still contains [YOUR-PASSWORD]; replace it, brackets included, with your password"
+    return f"{type(e).__name__} (send this word to Claude)"
