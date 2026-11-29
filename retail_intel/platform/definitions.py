@@ -20,6 +20,7 @@ RULES = {
     "gross_margin_target_pct": ("Gross margin target", "%", "Margin the owner wants to protect. Discounts that earn less are leakage."),
     "dispatch_sla_hours": ("Dispatch promise", "hours", "Order-to-dispatch promise. Orders slower than this are delayed."),
     "stuck_after_days": ("Stuck order", "days", "A paid order not dispatched after this many days counts as stuck."),
+    "ticket_first_response_sla_hours": ("Customer reply promise", "hours", "A customer ticket must get a first reply within this many hours."),
     "low_stock_days_of_supply": ("Low stock", "days of cover", "Below this, a selling SKU needs a reorder now."),
     "slow_mover_days_of_supply": ("Slow mover", "days of cover", "Above this, a SKU is slow stock."),
     "expiry_horizon_days": ("Expiry watch window", "days", "Batches expiring within this window are checked for unsold units."),

@@ -75,6 +75,21 @@ def agent_activity(conn, agent_id: str) -> dict:
     return dict(questions=r[0], cost_usd=round(r[1], 4), grounded_pct=None if r[2] is None else round(100 * r[2], 1))
 
 
+def _main_rows(result):
+    """A tool's main table, whatever it is called: a plain table, or the first table inside a summary."""
+    if not isinstance(result, dict):
+        return None
+    if "rows" in result:
+        return result["rows"]
+    for key in ("lines", "drivers", "tickets_list", "orders_list", "groups", "gaps"):
+        v = result.get(key)
+        if isinstance(v, dict) and "rows" in v:
+            return v["rows"]
+        if isinstance(v, list):
+            return v
+    return None
+
+
 def agent_dashboard(conn, t: AgentTemplate, agents: list[AgentTemplate], box=None) -> dict:
     """Everything one role's page shows: north star, guardrails, other KPIs, tables, its decisions and its scorecard."""
     names = list(dict.fromkeys([t.north_star] + t.guardrails + t.kpis)) if t.north_star else t.kpis
@@ -85,9 +100,7 @@ def agent_dashboard(conn, t: AgentTemplate, agents: list[AgentTemplate], box=Non
         for tb in t.dashboard.get("tables", []):
             args = fill_args(tb.get("args", {}), values) or {}
             res = box.call_ex(tb["tool"], args)
-            rows = res.result.get("rows") if res.ok and isinstance(res.result, dict) else None
-            if rows is None and res.ok and isinstance(res.result, dict) and "gaps" in res.result:
-                rows = res.result["gaps"]
+            rows = _main_rows(res.result) if res.ok else None
             tables.append(dict(title=tb["title"], rows=pd.DataFrame(rows or []), error=None if res.ok else res.result))
     recs = recommendations_by_agent(conn, agents)
     mine = recs[recs["agent"] == t.id]

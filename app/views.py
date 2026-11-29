@@ -24,7 +24,10 @@ from retail_intel.platform.catalog import available_streams, load_streams, readi
 from retail_intel.platform.dashboards import agent_dashboard, control_tower, fmt_value, recommendations_by_agent
 from retail_intel.platform.definitions import RULES, change_rule, register, sign_off
 from retail_intel.platform.questions import family_summary, load_families, promotions, question_log, request_promotion
-from retail_intel.platform.registry import CONNECTORS
+from retail_intel.platform import action_engine as ae
+from retail_intel.platform import cases
+from retail_intel.platform.playbooks import run_playbooks
+from retail_intel.platform.registry import ACTIONS, CONNECTORS
 
 from style import CHART, card_title, page_header, pills, severity_label
 
@@ -71,6 +74,78 @@ def rec_list(recs: pd.DataFrame, key_prefix: str, empty: str = "Nothing waiting.
             st.caption(f"#{r['id']} · {r['status']}")
 
 
+def action_list(acts: pd.DataFrame, key_prefix: str, empty: str = "Nothing waiting for approval."):
+    """Actions an agent prepared: read exactly what would be sent, then approve or reject."""
+    if acts.empty:
+        st.caption(empty)
+    for _, a in acts.iterrows():
+        label = ACTIONS.get(a["type"]).label if a["type"] in ACTIONS else a["type"]
+        badge = {"proposed": ":orange[Waiting]", "sent": ":green[Sent]", "failed": ":red[Failed]",
+                 "rejected": ":gray[Rejected]"}.get(a["status"], a["status"])
+        with st.expander(f"{badge}  {a['subject']}  ·  {agent_name(a['agent'])}"):
+            st.markdown(f"**{label}** to **{a['to_name']}** ({a['to_email']})"
+                        + (f" · linked to case #{int(a['case_id'])}" if pd.notna(a.get("case_id")) and a.get("case_id") else ""))
+            st.text_area("Message", a["body"], height=220, disabled=True, key=f"{key_prefix}b{a['id']}",
+                         label_visibility="collapsed")
+            if a.get("attachment_csv"):
+                att = pd.read_csv(pd.io.common.StringIO(a["attachment_csv"]))
+                st.caption(f"Attachment: {a['attachment_name']} ({len(att)} rows)")
+                table(att.head(15))
+                st.download_button("Download attachment", a["attachment_csv"], file_name=a["attachment_name"],
+                                   mime="text/csv", key=f"{key_prefix}dl{a['id']}")
+            if a["status"] == "proposed":
+                note = st.text_input("Note (optional)", key=f"{key_prefix}n{a['id']}")
+                c1, c2, _ = st.columns([1.3, 1, 3])
+                if c1.button("Approve and send", key=f"{key_prefix}ok{a['id']}", type="primary"):
+                    ae.approve(S.conn, int(a["id"]), "owner", note); S.persist(); st.rerun()
+                if c2.button("Reject", key=f"{key_prefix}no{a['id']}"):
+                    ae.reject(S.conn, int(a["id"]), "owner", note); S.persist(); st.rerun()
+            else:
+                st.caption(f"{a['status']} · {a.get('delivery') or ''} {a.get('result') or ''}".strip())
+
+
+def case_list(cs: pd.DataFrame, key_prefix: str, empty: str = "No hand-overs yet."):
+    if cs.empty:
+        st.caption(empty)
+    for _, c in cs.iterrows():
+        badge = {"open": ":orange[Open]", "accepted": ":blue[Accepted]", "done": ":green[Done]",
+                 "returned": ":gray[Returned]"}.get(c["status"], c["status"])
+        with st.expander(f"{badge}  {agent_name(c['from_agent'])} → {agent_name(c['to_agent'])}:  {c['title']}"):
+            if c["summary"]:
+                st.markdown(c["summary"])
+            st.markdown(f"**Asked:** {c['requested']}")
+            for _, e in cases.history(S.conn, int(c["id"])).iterrows():
+                st.caption(f"{e['ts'][:16].replace('T', ' ')} · {agent_name(e['actor']) if e['actor'] in S.by_id else e['actor']}"
+                           f" · {e['event']}: {e['note']}")
+            rows = pd.read_json(pd.io.common.StringIO(c["items_json"])) if c["items_json"] not in (None, "", "[]") else pd.DataFrame()
+            if len(rows):
+                st.caption(f"{int(c['items'])} items")
+                table(rows.head(10))
+            if c["status"] in ("open", "accepted") and st.button("Mark done", key=f"{key_prefix}cd{c['id']}"):
+                cases.update(S.conn, int(c["id"]), "done", "owner", "closed by the owner"); S.persist(); st.rerun()
+
+
+def team_feed(limit: int = 8):
+    """Who handed what to whom, and what came of it."""
+    ev = cases.history(S.conn, limit=limit)
+    if ev.empty:
+        st.caption("No hand-overs between agents yet. Run the agent routines to see the team at work.")
+        return
+    titles = cases.list_cases(S.conn).set_index("id")["title"].to_dict()
+    for _, e in ev.iterrows():
+        who = agent_name(e["actor"]) if e["actor"] in S.by_id else e["actor"]
+        st.markdown(f"**{who}** {e['event']} · case #{e['case_id']}: {titles.get(e['case_id'], '')}  \n"
+                    f"<span style='color:#6B6A65;font-size:0.85rem'>{e['ts'][:16].replace('T', ' ')} · {e['note']}</span>",
+                    unsafe_allow_html=True)
+
+
+def run_routines():
+    log = run_playbooks(S.conn, S.client, S.agents)
+    S.persist()
+    new = log[log["new"]]
+    return new
+
+
 def table(df: pd.DataFrame, **kw):
     st.dataframe(df, hide_index=True, **kw)          # tables stretch to the page width by default
 
@@ -103,6 +178,18 @@ def page_control_tower():
                         go("Role dashboards", dash_agent=a["agent_id"])
                     if b2.button("Ask", key=f"ct_a_{a['agent_id']}", type="primary"):
                         go("Ask an agent", ask_agent=a["agent_id"])
+        st.subheader("Team activity")
+        with st.container(border=True):
+            waiting = ae.list_actions(S.conn, "proposed")
+            c1, c2 = st.columns([3, 1.3])
+            c1.markdown(f"**{len(waiting)} actions waiting for your approval** · "
+                        f"{len(cases.list_cases(S.conn, status='open'))} open hand-overs between agents")
+            if c2.button("Run agent routines", icon=":material/play_arrow:", key="ct_run"):
+                new = run_routines()
+                st.success(f"{len(new)} new hand-overs and actions." if len(new) else "Nothing new: the team is up to date.")
+            team_feed()
+            if len(waiting) and st.button("Review approvals", type="primary", key="ct_appr"):
+                go("Decisions")
         st.subheader("Decisions waiting, biggest first")
         w = ct["waiting"].assign(agent=lambda d: d["agent"].map(agent_name))
         if w.empty:
@@ -161,6 +248,12 @@ def page_ask():
                                 f"({r.usage.cache_read_tokens:,} from cache)")
                 if r.grounded is False:
                     st.warning("Some figures could not be traced to the data. Check them before acting.")
+                team_bits = ([f"consulted {', '.join(agent_name(a) for a in r.consulted)}"] if r.consulted else []) + \
+                            ([f"handed over case #{', #'.join(map(str, r.handoffs))}"] if r.handoffs else []) + \
+                            ([f"prepared {len(r.actions_proposed)} action(s) waiting for your approval in Decisions"]
+                             if r.actions_proposed else [])
+                if team_bits:
+                    st.info("Team work: " + "; ".join(team_bits) + ".")
             st.session_state.chat.append(("assistant", r.answer))
         if st.session_state.chat and st.button("New conversation", icon=":material/add:"):
             st.session_state.chat, st.session_state.session_id = [], None
@@ -182,7 +275,17 @@ def page_roles():
     if d["kpis"]:
         for c, k in zip(st.columns(len(d["kpis"])), d["kpis"]):
             kpi(c, k)
-    tab_dec, tab_data, tab_about = st.tabs(["Decisions", "Details", "How it is judged"])
+    inbox = cases.list_cases(S.conn, to_agent=t.id)
+    mine = ae.list_actions(S.conn, agent=t.id)
+    open_in = int(inbox["status"].isin(["open", "accepted"]).sum()) if len(inbox) else 0
+    tab_inbox, tab_dec, tab_data, tab_about = st.tabs([f"Inbox ({open_in})", "Decisions", "Details", "How it is judged"])
+    with tab_inbox:
+        st.markdown("**Handed to this agent**")
+        case_list(inbox, f"ri_{t.id}_", empty="Nothing handed to this agent.")
+        st.markdown("**Handed by this agent**")
+        case_list(cases.list_cases(S.conn, from_agent=t.id), f"ro_{t.id}_", empty="It has not handed anything over.")
+        st.markdown("**Actions it prepared**")
+        action_list(mine, f"ra_{t.id}_", empty="No actions prepared.")
     with tab_dec:
         sc = d["scorecard"]
         c = st.columns(4)
@@ -212,7 +315,24 @@ def page_decisions():
     page_header("Decisions", "What the agents recommend, what you decided, and what came of it. Findings explain "
                 "each issue in rupees and ask you what only you can know.")
     allr = recommendations_by_agent(S.conn, S.agents)
-    tab_wait, tab_all, tab_find = st.tabs(["Waiting for you", "All decisions", "Findings and questions"])
+    waiting = ae.list_actions(S.conn, "proposed")
+    tab_appr, tab_wait, tab_cases, tab_sent, tab_all, tab_find = st.tabs(
+        [f"Approvals ({len(waiting)})", "Recommendations", "Hand-overs", "Sent", "All decisions", "Findings and questions"])
+    with tab_appr:
+        st.caption("Emails, hand-offs to departments, draft PO files and vendor notes the agents prepared. Nothing "
+                   "leaves until you approve. Without an email account set up, approved emails go to the outbox (Sent tab).")
+        c1, _ = st.columns([1.4, 3])
+        if c1.button("Run agent routines now", icon=":material/play_arrow:", key="dec_run"):
+            new = run_routines()
+            st.success(f"{len(new)} new hand-overs and actions." if len(new) else "Nothing new.")
+            st.rerun()
+        action_list(waiting, "ap_")
+    with tab_cases:
+        st.caption("Work one agent handed to another, with its full history.")
+        case_list(cases.list_cases(S.conn), "cs_")
+    with tab_sent:
+        action_list(ae.list_actions(S.conn)[lambda d: d["status"].isin(["sent", "failed", "rejected"])], "st_",
+                    empty="Nothing sent yet.")
     with tab_wait:
         rec_list(list_recommendations(S.conn, "proposed").merge(allr[["id", "agent"]], on="id", how="left"), "dw_")
     with tab_all:

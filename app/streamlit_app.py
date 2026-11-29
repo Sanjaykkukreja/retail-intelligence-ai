@@ -41,7 +41,8 @@ apply_style()
 # Cloud hosting: keys pasted into Streamlit's "Secrets" box become environment variables.
 try:
     for _k in ("ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_ROUTER_MODEL", "AGENT_PROVIDER", "OPENAI_API_KEY",
-               "OPENAI_MODEL", "CLIENT_CONFIG_TOML", "SUPABASE_DB_URL"):
+               "OPENAI_MODEL", "CLIENT_CONFIG_TOML", "SUPABASE_DB_URL",
+               "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "DEMO_EMAIL_TO"):
         if _k in st.secrets:
             os.environ[_k] = str(st.secrets[_k])        # always take the latest value from Secrets
 except Exception:  # no secrets configured (e.g. on a laptop) - fine
@@ -58,6 +59,16 @@ if not Path(DB_PATH).exists():
     if _r["status"] != "ok":
         st.error("The data check stopped the build:\n\n" + _r["blockers"].to_string(index=False))
         st.stop()
+
+# Demo data from before 29 Nov has no CRM tickets or purchase orders: add them once (own seed, nothing else changes).
+from retail_intel.config import SOURCE_DIR as _SRC, TRUTH_DIR as _TRUTH
+if not (Path(_SRC) / "crm" / "crm_tickets.csv").exists() and (Path(_SRC) / "billing" / "billing_invoices.csv").exists():
+    from retail_intel.pipeline import run_pipeline
+    from retail_intel.config import SynthConfig
+    from retail_intel.synth.ops_extras import generate_extras
+    with st.spinner("Adding customer tickets and purchase orders to the demo data (about a minute)..."):
+        generate_extras(_SRC, _TRUTH, SynthConfig().end.isoformat())
+        run_pipeline()
 
 conn = db.connect(DB_PATH)
 load_plugins()

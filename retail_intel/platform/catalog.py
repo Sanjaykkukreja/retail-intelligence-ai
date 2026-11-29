@@ -64,6 +64,7 @@ class AgentTemplate:
     budget: dict = field(default_factory=dict)                # max_steps, max_tool_calls, max_cost_usd
     dashboard: dict = field(default_factory=dict)             # tables = [{title, tool, args}]
     starter_questions: list[str] = field(default_factory=list)
+    actions: list[str] = field(default_factory=list)          # action types it may prepare (all wait for approval)
     source: str = ""
 
     @property
@@ -100,6 +101,8 @@ def validate(t: AgentTemplate, streams: dict[str, Stream] | None = None) -> list
         problems.append("ready agent must state its decisions, north-star KPI and outcome measure")
     problems += [f"dashboard uses unknown tool '{tb.get('tool')}'" for tb in t.dashboard.get("tables", []) if tb.get("tool") not in TOOLS]
     problems += [f"gather uses unknown tool '{g.get('tool')}'" for g in t.gather if g.get("tool") not in TOOLS]
+    from .registry import ACTIONS
+    problems += [f"unknown action type '{a}'" for a in t.actions if a not in ACTIONS]
     if t.status == "ready" and not t.tools:
         problems.append("ready agent has no tools")
     if t.autonomy not in AUTONOMY:
@@ -117,6 +120,12 @@ class ClientConfig:
     connector_settings: dict = field(default_factory=dict)    # {connector: {setting: value}}  (no secrets in files)
     autonomy: dict = field(default_factory=dict)              # {agent_id: level} overrides
     default_agent: str = "chief_of_staff"
+    inventory_policy: dict = field(default_factory=dict)      # default + per-category reorder rules
+    directory: dict = field(default_factory=dict)             # people and vendors that actions may reach
+
+    def policy_for(self, category: str) -> dict:
+        """The default inventory policy with the category's overrides on top."""
+        return {**self.inventory_policy.get("default", {}), **self.inventory_policy.get(category, {})}
 
 
 def load_client(path: str | Path | None = None) -> ClientConfig:

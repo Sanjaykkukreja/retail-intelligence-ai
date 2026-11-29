@@ -1,12 +1,12 @@
 # Retail Intelligence AI (pilot: GlowBasket)
 
-A platform of **role agents** for beauty D2C and retail brands: a Chief of staff, a Replenishment planner, a Margin controller and a Revenue assurance (finance) agent, all running on one shared engine, with a control tower over them. Each agent is a settings file that states the decisions it owns, the one number it is judged on, the numbers it must not damage, and how we prove its advice paid off. New agents, tools, KPIs and connectors plug in as files (see `docs/06_platform_modules.md`).
+A platform of **role agents** for beauty D2C and retail brands: a Chief of staff, a Replenishment planner, a Margin controller, a Revenue assurance (finance) agent and a Customer care (CRM) agent, all running on one shared engine, with a control tower over them. Agents know each other, consult each other and hand work over as cases; they prepare actions (emails, department hand-offs, draft PO files, vendor notes) that wait for the owner's approval. Each agent is a settings file that states the decisions it owns, the one number it is judged on, the numbers it must not damage, and how we prove its advice paid off. New agents, tools, KPIs and connectors plug in as files (see `docs/06_platform_modules.md`).
 
 Underneath, the data layer joins three systems that name every product differently (website, billing, warehouse), checks the data, tells the owner what needs attention in rupees, tracks each recommendation through approval to outcome, and answers free-form questions through a tool-using agent.
 
 Built on the standard five agent components (reasoning model, tools, memory, task manager, interface), all on Claude: Claude Sonnet 5.5 reasons and answers, Claude Haiku 5.5 routes unclear questions. See `docs/03_agent_design.md` for how each maps to the course.
 
-**Tested (78 automated tests):** every page of the app and its jump buttons; permanent history on a real Postgres server; the question library (every certified example question reaches its family); order and sell-through tools against planted truth; the plug-in structure (core never hard-wires a plug-in), agent catalog validity, data-contract readiness, role agents staying within their tools, role dashboards and control tower; data pipeline and revenue tie-out; detection of every planted problem; the agent's routing, concurrent / sequential / fallback patterns, budgets, caching, grounding check, memory, approvals; recommendation lifecycle; daily job; Claude API request format, prompt caching and cost (against fakes).
+**Tested (92 automated tests):** actions (directory-only recipients, sent once, approval), agent consultation and hand-overs, playbooks, the reorder planner against the inventory policy; every page of the app and its jump buttons; permanent history on a real Postgres server; the question library (every certified example question reaches its family); order and sell-through tools against planted truth; the plug-in structure (core never hard-wires a plug-in), agent catalog validity, data-contract readiness, role agents staying within their tools, role dashboards and control tower; data pipeline and revenue tie-out; detection of every planted problem; the agent's routing, concurrent / sequential / fallback patterns, budgets, caching, grounding check, memory, approvals; recommendation lifecycle; daily job; Claude API request format, prompt caching and cost (against fakes).
 **Not yet tested:** live calls to the Claude API (needs your API key), and the screen layout in a browser.
 **All data is synthetic.** It proves the logic, not that a real client's data will behave.
 
@@ -23,7 +23,7 @@ Built on the standard five agent components (reasoning model, tools, memory, tas
    `(.venv)` appears at the start of the line. Repeat the activate command in every new terminal window.
 5. **Install packages:** `pip install -r requirements.txt`
 6. **Build everything:** `python -m retail_intel all` (about a minute; ends by printing the briefing).
-7. **Run the tests:** `python -m pytest` and expect `74 passed, 4 skipped` (about 2 minutes; the 4 history tests need a local Postgres and are skipped without one).
+7. **Run the tests:** `python -m pytest` and expect `85 passed, 7 skipped` (about 2 minutes; the 4 history tests need a local Postgres and are skipped without one).
 8. **Open the screen:** `streamlit run app/streamlit_app.py`. A browser tab opens. Stop with Ctrl+C.
 9. **Turn on the AI analyst** (everything else works without it).
    a. Create a Claude API key in the Claude Console (platform.claude.com): API Keys, Create Key. Add credit under Billing. API use is billed separately from a Claude chat plan.

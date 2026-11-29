@@ -21,7 +21,8 @@ from dataclasses import dataclass
 from typing import Callable
 
 # Plug-in packages are listed as names (configuration), not imported here.
-PLUGIN_PACKAGES = ["retail_intel.tools", "retail_intel.kpis", "retail_intel.connectors"]
+PLUGIN_PACKAGES = ["retail_intel.tools", "retail_intel.kpis", "retail_intel.connectors", "retail_intel.worklists",
+                   "retail_intel.action_types"]
 
 
 class Registry:
@@ -56,6 +57,8 @@ class Registry:
 TOOLS = Registry("tool")
 KPIS = Registry("kpi")
 CONNECTORS = Registry("connector")
+WORKLISTS = Registry("work list")      # named lists of items that actions and hand-offs carry (built by Python)
+ACTIONS = Registry("action type")      # things that reach people or systems outside the app
 
 
 def tool(name: str, description: str, props: dict | None = None, required: tuple | list = (), *, tier: int = 0,
@@ -99,6 +102,20 @@ def kpi(name: str, label: str, unit: str = "count", better: str = "down", descri
 def connector(cls):
     """Register a Connector subclass under its `name`."""
     CONNECTORS.add(cls.name, cls)
+    return cls
+
+
+def worklist(name: str, label: str, key: str):
+    """Register fn(conn, client) -> DataFrame as a named work list. `key` is the column that identifies an item."""
+    def deco(fn: Callable):
+        WORKLISTS.add(name, dict(name=name, label=label, key=key, fn=fn))
+        return fn
+    return deco
+
+
+def action_type(cls):
+    """Register an ActionType subclass under its `name`."""
+    ACTIONS.add(cls.name, cls())
     return cls
 
 

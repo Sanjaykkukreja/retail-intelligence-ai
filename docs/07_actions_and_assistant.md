@@ -1,4 +1,6 @@
-# 07 Actions and the assistant (design, 28 Nov 2026; not built yet)
+# 07 Actions, teamwork and the assistant
+
+Status 29 Nov 2026: actions and agent teamwork BUILT on demo data (see 'As built' below). The assistant with documents is not built yet.
 
 ## Actions: a small catalog of generic action types, configured into playbooks
 
@@ -59,3 +61,19 @@ Persistent storage (built: `platform/state.py`) for the action queue, the audit 
 4. Assistant with documents and delegation
 5. create_document (draft PO)
 6. Customer messaging
+
+## As built (29 Nov 2026)
+
+| Piece | Where | What it does |
+|---|---|---|
+| Action types | `retail_intel/action_types/standard.py` | `email_team`, `handoff_department`, `create_po_file` (to the purchase manager, never the vendor), `vendor_note` |
+| Work lists | `retail_intel/worklists/standard.py` | stuck_orders, unbilled_shipments, open_complaints, complaints_on_stuck_orders, overdue_pos, reorder_at_risk, reorder_all |
+| Action engine | `platform/action_engine.py` | propose, approve (sends once), reject, event log; outbox unless SMTP_* secrets are set; DEMO_EMAIL_TO redirect; reserved `.example` addresses never sent |
+| Cases | `platform/cases.py` | hand-overs between agents with status (open, accepted, done, returned) and history |
+| Team | `platform/team.py` | team cards generated from agent files; tools ask_agent (one level), hand_over, update_case, propose_action |
+| Playbooks | `catalog/playbooks.toml`, `platform/playbooks.py` | the routine without the AI: proactive (`when`) and reactive (`on_case`) rules; run daily and from the Control tower |
+| Directory and inventory policy | `catalog/clients/demo.toml` | who actions may reach; lead time, safety stock, review days, MOQ, case pack per category |
+
+The demo chain the playbooks produce: Customer care finds 9 customers chasing stuck orders -> hands the case to Revenue assurance and drafts a reply brief for the care team -> Revenue assurance accepts and drafts a hand-off to the warehouse (73 orders, due tomorrow). Replenishment drafts a note to each late vendor, hands the out-of-stock face wash to Customer care, which accepts and drafts a reply brief; Replenishment also drafts one PO file per vendor for SKUs that run out before a new order could land.
+
+Email setup (optional): add SMTP_HOST, SMTP_PORT (587), SMTP_USER, SMTP_PASSWORD, SMTP_FROM and DEMO_EMAIL_TO to Streamlit Secrets. With DEMO_EMAIL_TO, every approved email goes to that one inbox, marked [DEMO for <recipient>].

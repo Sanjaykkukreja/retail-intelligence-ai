@@ -2,7 +2,7 @@
 
 Hundreds of questions collapse into a few dozen **question families**. A family is one tested tool (or a few) that answers many questions by changing its settings: "orders delayed 2+ days", "cancelled orders last week" and "COD orders not shipped" are all `order_list` with different settings. Nobody writes new code per question.
 
-Today: **24 families**, 17 certified, 6 waiting for data, 1 to build next.
+Today: **25 families**, 20 certified, 4 waiting for data, 1 to build next.
 
 The library lives in `retail_intel/catalog/question_families.toml`. Each family has:
 - **status**: certified (tested tools today), build next (data exists, tool not built), or needs data (tells you what to ask the client for)
@@ -42,8 +42,8 @@ The library lives in `retail_intel/catalog/question_families.toml`. Each family 
 | Stockouts and lost sales | certified | What is out of stock right now?; How much did the serum stockout cost us? | - |
 | Sell-through, stock turn and cash in stock | certified | What is our sell-through by category this quarter?; How fast is stock turning?; How much cash is tied up in stock, by category? | - |
 | Slow movers, expiry and markdown options | certified | What should I do with stock about to expire?; Which products are not moving? | - |
-| What to reorder, how much, by when | needs data | What should I reorder this week and how much?; Will we stock out before the next PO lands? | supplier lead time per SKU, minimum order quantity, open purchase orders |
-| Goods received versus ordered | needs data | Did the supplier deliver the full PO?; Which POs are late? | purchase orders |
+| What to reorder, how much, by when | certified | What should I reorder this week and how much?; Will we stock out before the next PO lands? | - |
+| Late purchase orders and vendor follow-up | certified | Which vendors are late on their deliveries?; Which POs are late? | - |
 
 ### Margin controller
 
@@ -64,6 +64,12 @@ The library lives in `retail_intel/catalog/question_families.toml`. Each family 
 | Marketplace payouts versus orders, fees and return credits | needs data | Were we overcharged on commission or weight?; Which return credits are missing? | marketplace settlement reports |
 | TCS and TDS deducted versus claimed | needs data | Have we claimed all the TCS the marketplaces deducted? | marketplace TCS statements, GST returns |
 | Can we trust the numbers | certified | Are there duplicate invoices?; Is the data complete? | - |
+
+### Customer care (CRM)
+
+| Family | Status | Example questions | Needs |
+|---|---|---|---|
+| Why customers are complaining, and what is overdue | certified | Why are customers complaining right now?; Which tickets are past our reply promise?; Are customers chasing orders stuck in the warehouse? | - |
 
 ## What the research added
 

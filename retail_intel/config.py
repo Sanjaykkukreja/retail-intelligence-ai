@@ -22,6 +22,7 @@ DEFAULT_CONTEXT = {
     "expiry_horizon_days": 90,        # batches expiring within this window are watched
     "dispatch_sla_hours": 48,         # order-to-dispatch promise
     "stuck_after_days": 4,            # a paid order not dispatched after this many days counts as stuck
+    "ticket_first_response_sla_hours": 24,   # a customer ticket must get a first reply within this many hours
     "markdown_elasticity": 1.5,       # ASSUMPTION: +1.5% units per +1% discount (untested)
     "lookback_days": 28,              # window used for run-rates
 }

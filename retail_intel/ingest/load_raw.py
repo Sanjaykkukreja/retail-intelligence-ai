@@ -24,17 +24,23 @@ SOURCES = [
     ("wms", "wms_stock_snapshots", "raw_wms_snapshots"),
     ("wms", "wms_receipts", "raw_wms_receipts"),
     ("wms", "wms_dispatch", "raw_wms_dispatch"),
+    ("crm", "crm_tickets", "raw_crm_tickets"),
+    ("purchasing", "purchase_orders", "raw_purchase_orders"),
 ]
+OPTIONAL = {"crm_tickets", "purchase_orders"}   # older data folders may not have these; agents needing them show "missing data"
 
 
 def load_raw(conn, source_dir: str | Path) -> dict[str, int]:
-    """Load every source file. Returns rows loaded per table. A missing file is an error, not a silent skip."""
+    """Load every source file. Returns rows loaded per table. A missing core file is an error, not a silent skip;
+    an optional one (CRM, purchasing) is skipped and the agents that need it show as missing data."""
     source_dir = Path(source_dir)
     loaded_at = datetime.now().isoformat(timespec="seconds")
     rows = {}
     for folder, stem, table in SOURCES:
         path = source_dir / folder / f"{stem}.csv"
         if not path.exists():
+            if stem in OPTIONAL:
+                continue
             raise FileNotFoundError(f"Source file missing: {path}")
         df = pd.read_csv(path, dtype=str, keep_default_na=False)
         df["_source_file"] = f"{folder}/{stem}.csv"

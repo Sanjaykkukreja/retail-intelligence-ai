@@ -10,7 +10,7 @@
 | P1 | Platform: role agents on one engine, plug points, data contract, control tower | DONE: 20 platform tests; 4 role agents run, 2 planned agents show missing data |
 | P2 | Saved history and spend (Supabase) + question library | Built and tested on real Postgres; live once `SUPABASE_DB_URL` is in Secrets. 24 families, every certified example routed |
 | P3 | Connector framework + Zoho Books (read-only, test org) | Streams filled by Zoho; mapping screen; agents run on Zoho data |
-| P4 | Actions at L2-L3 (draft PO, approvals inbox, audit log) | Nothing reaches a client system without approval and a log entry |
+| P4 | Actions at L2-L3 (draft PO, approvals inbox, audit log) + agent hand-overs | DONE on demo data: 4 action types, approvals, outbox, cases between agents, playbooks; 11 teamwork tests |
 | P5 | First finance agent on bills: PO-GRN-bill match | Catches planted overbilling on synthetic bills |
 | 4 | **One real brand's exports** (CSV from website, billing, WMS) | SKU map accepted; revenue matches their own report within 0.5%; quality gate behaviour reviewed |
 | 5 | Paid diagnostic with 3 brands | At least 2 pay for the findings; note which finding they acted on |
@@ -39,6 +39,8 @@ Agent tests (tests/test_agent.py, 23 tests): retry policy; Claude request format
 State tests (tests/test_state.py, 4 tests, real Postgres): everything people did survives a redeploy; only new rows sent; clients kept apart; an outage loses and duplicates nothing.
 
 Platform tests (tests/test_platform.py, 28 tests; the last 8 cover order_list vs planted truth, sell-through totals, the question library, every certified example reaching its family, the definitions register driving the stuck-order count, and exploratory labels): core never imports a plug-in; plug-ins register; duplicate names rejected; every agent file valid; a new agent is one file; bad files caught; readiness follows the data contract; client setup from Secrets; findings routed to the specialist; placeholders; role agent sees only its tools; off-role question stays inside the role; role core evidence always fetched and findings filtered; fast paths per role; budget per role; runs logged per agent; KPIs match planted problems; control tower and role dashboard; money format.
+
+Teamwork tests (tests/test_teamwork.py, 11 tests): tickets and POs match planted truth; complaint causes and owners; reorder quantities follow the policy (case pack, MOQ, on order); actions wait, are idempotent and reach only the directory; draft PO goes to the purchase manager; demo redirect and reserved addresses; only L4 agents send low-risk actions alone; every agent knows the team; consultation is one level and logged; hand-overs reach the colleague's instructions; bad hand-overs refused; playbooks run the routine once.
 
 ## Known limits
 Synthetic data only. Estimates (lost sales, markdown outcomes) assume steady demand and an unmeasured elasticity. Thresholds (1.8x delay, 75% conversion drop) are tuned on this data and need re-tuning per client.

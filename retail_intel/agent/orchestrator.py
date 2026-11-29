@@ -25,7 +25,7 @@ from . import memory, router
 from .grounding import unsupported_numbers
 from .models import ModelClient, Usage, cost_usd
 from .prompts import REPAIR, build_system
-from .tools import Toolbox, is_empty
+from .tools import ToolResult, Toolbox, is_empty
 
 # A follow-up that points back ("on those days", "that week", "during it") keeps the previous question's period.
 # A follow-up on a new topic with no date gets the default window instead.
@@ -59,6 +59,10 @@ class AgentResult:
     run_id: str = ""
     window: dict | None = None
     agent: str = "analyst"
+    consulted: list = field(default_factory=list)       # agents asked during this answer
+    handoffs: list = field(default_factory=list)        # case ids handed to other agents
+    actions_proposed: list = field(default_factory=list)  # action ids waiting for approval
+    case_updates: list = field(default_factory=list)
 
     @property
     def exploratory(self) -> bool:
@@ -77,8 +81,11 @@ class Agent:
         from .models import make_model
         return cls(db_path, make_model("answer"), budget, router_model=make_model("router"), template=template)
 
+    MAX_CONSULTS, MAX_HANDOFFS, MAX_ACTIONS = 2, 3, 3
+
     def __init__(self, db_path, model: ModelClient | None = None, budget: Budget | None = None,
-                 router_model: ModelClient | None = None, template=None):
+                 router_model: ModelClient | None = None, template=None, team: list | None = None, depth: int = 0,
+                 consulted_by: str | None = None, client=None):
         """template: a role agent from the catalog (catalog/agents/*.toml). None = the general analyst.
         The same engine runs every role; the template only narrows tools, evidence, prompt and budget."""
         self.db_path = str(db_path)
@@ -89,6 +96,27 @@ class Agent:
         self.budget = budget or Budget(**{k: v for k, v in tb.items() if k in Budget.__dataclass_fields__})
         self.box = Toolbox(self.db_path)
         self.allowed = set(template.tools) if template else None
+        self.depth, self.consulted_by = depth, consulted_by
+        self._client = client
+        self._team = team                     # None = load the active agents when first needed
+        self._sub_usage = []
+
+    @property
+    def client(self):
+        if self._client is None:
+            from ..platform.catalog import load_client
+            self._client = load_client()
+        return self._client
+
+    @property
+    def team(self) -> list:
+        """Every active agent (from the catalog). A role agent automatically knows the others' cards."""
+        if self.template is None:
+            return []
+        if self._team is None:
+            from ..platform.catalog import active_agents
+            self._team = active_agents(self.client)
+        return self._team
 
     # ------------------------------------------------------------------------------------------------ public
     def ask(self, question: str, session_id: str | None = None) -> AgentResult:
@@ -229,7 +257,15 @@ class Agent:
 
     def _reason(self, conn, question, hist, plan, res: AgentResult) -> None:
         b = self.budget
+        from ..platform.team import META_TOOLS, meta_tool_schemas, team_text
+        from ..platform.cases import inbox_text
         system = build_system(self.template) + memory.long_term_context(conn)
+        meta = []
+        if self.template is not None:
+            names = {t.id: t.name for t in self.team}
+            system += team_text(self.team, self.template) + inbox_text(conn, self.template.id, names)
+            meta = meta_tool_schemas(self.team, self.template, self.depth)
+        meta_names = {m["name"] for m in meta}
         user = (f"QUESTION: {question}\n\nEVIDENCE already gathered for this question "
                 f"(pattern: {plan.pattern}):\n{self._format_evidence(res.evidence) or '(none - use the tools)'}")
         conv = self.model.conversation(system, hist, user)
@@ -244,7 +280,7 @@ class Agent:
                 res.stopped = "cost_budget"; break
             sql_ok = self.allowed is None or "run_readonly_sql" in self.allowed
             offered = plan.tools + (["run_readonly_sql"] if fallback and sql_ok else [])
-            turn = conv.step(self.box.schemas(offered))
+            turn = conv.step(self.box.schemas(offered) + meta)
             res.usage.add(turn.usage)
             if not turn.tool_calls:                                             # early termination: model is done
                 answer = turn.text.strip()
@@ -257,6 +293,16 @@ class Agent:
                 break
             results = []
             for c in turn.tool_calls:
+                if c.name in meta_names:                                        # working with the team
+                    t1 = time.time()
+                    try:
+                        out, ok = self._meta(conn, c.name, c.arguments or {}, res), True
+                    except Exception as e:
+                        out, ok = {"error": f"{type(e).__name__}: {e}"}, False
+                    sid = self._add_evidence(res, ToolResult(c.name, c.arguments or {}, ok, out, False,
+                                                             int(1000 * (time.time() - t1))))
+                    results.append((c, json.dumps({"source": sid, "result": out}, default=str)[:TOOL_RESULT_CHARS]))
+                    continue
                 if c.name not in offered:
                     out = {"error": f"tool '{c.name}' is not available for this question"}
                     results.append((c, json.dumps(out)))
@@ -281,7 +327,65 @@ class Agent:
         if res.exploratory:
             answer += ("\n\n_Exploratory answer: built from a one-off query, not a certified metric. "
                        "Check before using it in a decision or report._")
+        for u in self._sub_usage:                       # what consulted colleagues spent counts towards this answer
+            res.usage.add(u)
+        self._sub_usage = []
         res.answer = answer
+
+    # ------------------------------------------------------------------------------------------------ team work
+    def _meta(self, conn, name: str, args: dict, res: AgentResult) -> dict:
+        from ..platform import action_engine, cases
+        me = self.template
+        team = {t.id: t for t in self.team}
+        if name == "ask_agent":
+            if self.depth >= 1:
+                raise ValueError("a consulted agent cannot consult again (one level only)")
+            if len(res.consulted) >= self.MAX_CONSULTS:
+                raise ValueError(f"at most {self.MAX_CONSULTS} consultations per answer")
+            target = team.get(args.get("agent"))
+            if target is None or target.id == me.id:
+                raise ValueError(f"unknown colleague '{args.get('agent')}'. Team: {sorted(set(team) - {me.id})}")
+            sub = Agent(self.db_path, self.model, Budget(max_steps=4, max_tool_calls=6,
+                                                         max_cost_usd=(self.budget.max_cost_usd or 0.25) / 2),
+                        self.router_model, template=target, team=self.team, depth=self.depth + 1,
+                        consulted_by=me.id, client=self.client)
+            r = sub.ask(str(args.get("question", ""))[:1000])
+            res.consulted.append(target.id)
+            self._sub_usage.append(r.usage)
+            return dict(agent=target.name, answer=r.answer, checks_run=r.tools_used, grounded=r.grounded,
+                        evidence=[dict(source=e["source"], tool=e["tool"], result=e["result"]) for e in r.evidence][:6])
+        if name == "hand_over":
+            if len(res.handoffs) >= self.MAX_HANDOFFS:
+                raise ValueError(f"at most {self.MAX_HANDOFFS} hand-overs per answer")
+            items, wl = None, args.get("worklist") or ""
+            if wl:
+                items, _ = action_engine.worklist_rows(conn, self.client, wl)
+            c = cases.hand_over(conn, me.id, args.get("agent"), str(args.get("title", ""))[:160],
+                                str(args.get("summary", ""))[:1500], str(args.get("requested", ""))[:600],
+                                items=items, worklist=wl, valid_agents=list(team))
+            res.handoffs.append(c["id"])
+            return dict(case_id=c["id"], to=team[args["agent"]].name, status=c["status"], already_existed=c["existing"],
+                        items=0 if items is None else len(items))
+        if name == "update_case":
+            c = cases.get(conn, int(args["case_id"]))
+            if c["to_agent"] != me.id:
+                raise ValueError(f"case #{c['id']} belongs to {c['to_agent']}, not you")
+            c = cases.update(conn, int(args["case_id"]), args["status"], me.id, str(args.get("note", ""))[:600])
+            res.case_updates.append(int(args["case_id"]))
+            return dict(case_id=c["id"], status=c["status"])
+        if name == "propose_action":
+            if len(res.actions_proposed) >= self.MAX_ACTIONS:
+                raise ValueError(f"at most {self.MAX_ACTIONS} actions per answer")
+            act = args.get("action")
+            if act not in getattr(me, "actions", []):
+                raise ValueError(f"{me.name} cannot prepare '{act}'. Allowed: {getattr(me, 'actions', [])}")
+            payload = {k: v for k, v in args.items() if k not in ("action", "case_id")}
+            a = action_engine.propose(conn, self.client, me.id, act, payload, case_id=args.get("case_id"),
+                                      autonomy=me.autonomy)
+            res.actions_proposed.append(a["id"])
+            return dict(action_id=a["id"], status=a["status"], subject=a["subject"], to=a["to"],
+                        note="waiting for the owner's approval" if a["status"] == "proposed" else a["status"])
+        raise ValueError(f"unknown team tool {name}")
 
     # ------------------------------------------------------------------------------------------------ helpers
     @staticmethod
@@ -319,7 +423,7 @@ class Agent:
                         model_calls integer, cost_usd real, grounded integer, unsupported text, stopped text, latency_s real)""")
         for col, kind in (("cache_read_tokens", "integer"), ("cache_write_tokens", "integer"),
                           ("win_start", "text"), ("win_end", "text"), ("win_day", "text"), ("agent", "text"),
-                          ("exploratory", "integer")):   # added later
+                          ("exploratory", "integer"), ("consulted_by", "text"), ("team_work", "text")):   # added later
             try:
                 conn.execute(f"alter table agent_runs add column {col} {kind}")
             except Exception:
@@ -327,14 +431,17 @@ class Agent:
         w = res.window or {}
         conn.execute("""insert into agent_runs (run_id, session_id, ts, question, intent, method, pattern, tools, model,
                         input_tokens, output_tokens, model_calls, cost_usd, grounded, unsupported, stopped, latency_s,
-                        cache_read_tokens, cache_write_tokens, win_start, win_end, win_day, agent, exploratory)
-                        values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        cache_read_tokens, cache_write_tokens, win_start, win_end, win_day, agent, exploratory,
+                        consulted_by, team_work)
+                        values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                      (res.run_id, res.session_id, datetime.now().isoformat(timespec="seconds"), question, res.intent, res.method,
                       res.pattern, json.dumps(res.tools_used), getattr(self.model, "model", "none"), res.usage.total_input_tokens,
                       res.usage.output_tokens, res.usage.calls, res.cost_usd, None if res.grounded is None else int(res.grounded),
                       json.dumps(res.unsupported), res.stopped, res.latency_s, res.usage.cache_read_tokens,
                       res.usage.cache_write_tokens, w.get("start"), w.get("end"), w.get("day"), res.agent,
-                      int(res.exploratory)))
+                      int(res.exploratory), self.consulted_by,
+                      json.dumps(dict(consulted=res.consulted, handoffs=res.handoffs, actions=res.actions_proposed,
+                                      case_updates=res.case_updates))))
         conn.commit()
         memory.append(conn, res.session_id, "user", question)
         memory.append(conn, res.session_id, "assistant", res.answer)

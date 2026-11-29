@@ -130,16 +130,21 @@ gather = [{ tool = "expiry_exposure" }, { tool = "slow_movers" }]
 [families.reorder_plan]
 role = "replenishment"
 label = "What to reorder, how much, by when"
-status = "needs_data"
-needs = ["supplier lead time per SKU", "minimum order quantity", "open purchase orders"]
+status = "certified"
+tools = ["reorder_plan"]
+settings = ["vendor", "at_risk_only"]
 examples = ["What should I reorder this week and how much?", "Will we stock out before the next PO lands?"]
+match = '''reorder|re-order|how much (to|should i) (order|buy)|purchase order|raise (a )?po|before the next po'''
+gather = [{ tool = "reorder_plan" }]
 
 [families.inbound]
 role = "replenishment"
-label = "Goods received versus ordered"
-status = "needs_data"
-needs = ["purchase orders"]
-examples = ["Did the supplier deliver the full PO?", "Which POs are late?"]
+label = "Late purchase orders and vendor follow-up"
+status = "certified"
+tools = ["overdue_purchase_orders"]
+examples = ["Which vendors are late on their deliveries?", "Which POs are late?"]
+match = '''(vendor|supplier|\bpo|purchase order)s?\b.{0,40}(late|overdue|delay|not (arrived|delivered))|(late|overdue).{0,30}(vendor|supplier|\bpo\b|purchase order)'''
+gather = [{ tool = "overdue_purchase_orders" }]
 
 # ------------------------------------------------------------------ margin
 [families.margin_mix]
@@ -226,3 +231,15 @@ label = "Can we trust the numbers"
 status = "certified"
 tools = ["data_quality"]
 examples = ["Are there duplicate invoices?", "Is the data complete?"]
+
+# ------------------------------------------------------------------ customer care
+[families.complaints]
+role = "customer_care"
+label = "Why customers are complaining, and what is overdue"
+status = "certified"
+tools = ["complaint_drivers", "ticket_list"]
+settings = ["status", "category", "over_sla_only"]
+examples = ["Why are customers complaining right now?", "Which tickets are past our reply promise?",
+            "Are customers chasing orders stuck in the warehouse?"]
+match = '''complain|ticket|customer care|reply promise|where is my order|wismo|chasing'''
+gather = [{ tool = "complaint_drivers" }]

@@ -103,10 +103,11 @@ def test_readiness_follows_the_data_contract():
     ts, client = load_templates(), load_client()
     assert readiness(ts["replenishment"], client)["ready"]
     ap = readiness(ts["ap_three_way_match"], client)
-    assert not ap["ready"] and {"purchase_orders", "bills"} <= set(ap["missing"])
+    assert not ap["ready"] and set(ap["missing"]) == {"bills", "vendor_payments"}   # purchase orders now connected
     no_data = ClientConfig(id="c", name="C", connectors=[], enabled_agents=["replenishment"])
     assert "missing data" in readiness(ts["replenishment"], no_data)["reason"]
-    assert [a.id for a in active_agents(client, ts)] == ["chief_of_staff", "replenishment", "margin_control", "revenue_assurance"]
+    assert [a.id for a in active_agents(client, ts)] == ["chief_of_staff", "replenishment", "margin_control",
+                                                          "revenue_assurance", "customer_care"]
 
 
 def test_client_setup_can_come_from_secrets(monkeypatch):
@@ -138,7 +139,8 @@ def test_role_agent_only_sees_its_own_tools(pdb):
     assert r.agent == "replenishment" and r.intent == "inventory"
     conv = m.conversations[0]
     assert "Replenishment planner" in conv.system and "DECISIONS YOU SUPPORT" in conv.system
-    assert all(set(o) <= set(t.tools) for o in conv.offered) and "website_funnel" not in conv.offered[0]
+    from retail_intel.platform.team import META_TOOLS
+    assert all(set(o) - set(META_TOOLS) <= set(t.tools) for o in conv.offered) and "website_funnel" not in conv.offered[0]
     assert "website_funnel" not in r.tools_used                          # refused: not this role's tool
 
 
@@ -208,7 +210,8 @@ def test_off_role_question_stays_inside_the_role(pdb):
     r = Agent(pdb, m, template=t).ask("Why did checkout conversion drop in early August?")
     assert r.intent == "web"
     offered = m.conversations[0].offered[0]
-    assert offered and set(offered) <= set(t.tools) and "website_funnel" not in offered
+    from retail_intel.platform.team import META_TOOLS
+    assert offered and set(offered) - set(META_TOOLS) <= set(t.tools) and "website_funnel" not in offered
     assert "website_funnel" not in r.tools_used                  # the web plan's evidence was not fetched either
 
 

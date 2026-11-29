@@ -12,6 +12,9 @@ The platform is one application built from separate modules. Each module plugs i
 | Connector | `retail_intel/connectors/*.py` | how to read (later write) one client system | `@connector` |
 | Data stream | `retail_intel/catalog/streams.toml` | a standard data shape (the data contract) | being in the file |
 | Client setup | `catalog/clients/demo.toml` (demo only) | connectors, switched-on agents, autonomy overrides | `CLIENT_CONFIG` setting |
+| Action type | `retail_intel/action_types/*.py` | how to draft one kind of action (email, hand-off, PO file, vendor note) | `@action_type` |
+| Work list | `retail_intel/worklists/*.py` | a named list of rows actions and hand-overs carry | `@worklist` |
+| Playbook | `retail_intel/catalog/playbooks.toml` | a routine hand-over or action rule (proactive or reactive) | being in the file |
 | Question family | `retail_intel/catalog/question_families.toml` | trigger words, the standing check, example questions, status | being in the file (see `08_question_library.md`) |
 
 The core that runs all of them: `platform/registry.py` (plug points), `platform/catalog.py` (reads agents, streams, clients; checks readiness), `platform/dashboards.py` (role pages and control tower), `agent/orchestrator.py` (one engine for every agent).
@@ -79,6 +82,10 @@ Every number depends on rules (margin target, dispatch promise, stuck-order days
 ## Permanent history (Supabase or any Postgres)
 
 `platform/state.py` keeps what people did (conversations, runs and cost, approvals, answers, rules, sign-offs, promotion requests) in one Postgres table, `ria_state`, keyed by client. Set `SUPABASE_DB_URL` (any Postgres connection string works; nothing Supabase-specific is used). Business data is never stored there; it is rebuilt from the client's systems. Tested against a real Postgres 16 server: restart, incremental saves, client separation, outage recovery.
+
+## How agents work together
+
+Every agent automatically gets a card for each colleague (role, decisions it owns, number it is judged on, actions it can prepare), generated from the agent files. It can `ask_agent` (consult; the colleague answers from its own tools; one level only), `hand_over` (a case in the colleague's inbox, with a named work list), `update_case` (accept, finish, return) and `propose_action` (waits for approval). An agent's allowed action types are listed in its file under `actions`.
 
 ## Autonomy ladder (per agent, per client)
 

@@ -77,3 +77,9 @@ freshness_hours = 24
 label = "Marketplace settlements (Amazon, Flipkart, Nykaa)"
 fields = ["settlement_id", "marketplace", "order_ref", "settled_date", "sale_amount", "fees", "returns", "net_paid"]
 freshness_hours = 24
+
+[streams.tickets]
+label = "Customer tickets (CRM)"
+fields = ["ticket_id", "created_at", "channel", "customer_id_hash", "order_ref", "category", "status", "first_response_at"]
+freshness_hours = 4
+personal_data = true

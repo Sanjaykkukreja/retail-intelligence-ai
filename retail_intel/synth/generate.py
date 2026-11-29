@@ -505,6 +505,8 @@ def generate(out_dir: str | Path, truth_dir: str | Path, cfg: SynthConfig = Synt
                  **{p["wms_sku"]: p["barcode"] for p in prods}},
     )
     (truth_dir / "ground_truth.json").write_text(json.dumps(truth, indent=1))
+    from .ops_extras import generate_extras          # CRM tickets and purchase orders, own seed: nothing above changes
+    truth["extras"] = generate_extras(out_dir, truth_dir, END.isoformat())
     return truth
 
 

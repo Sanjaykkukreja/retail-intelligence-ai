@@ -31,11 +31,14 @@ class CsvFiles(Connector):
         "dispatches": "wms/wms_dispatch.csv",
         "web_sessions": "website/web_sessions.csv + web_daily_items.csv",
         "web_purchases": "website/web_purchases.csv",
+        "tickets": "crm/crm_tickets.csv (CRM export)",
+        "purchase_orders": "purchasing/purchase_orders.csv (open POs)",
     }
 
     def test(self, settings: dict) -> tuple[bool, str]:
         src = Path(settings.get("source_dir", ""))
-        missing = [f"{f}/{s}.csv" for f, s, _ in SOURCES if not (src / f / f"{s}.csv").exists()]
+        from ..ingest.load_raw import OPTIONAL
+        missing = [f"{f}/{s}.csv" for f, s, _ in SOURCES if s not in OPTIONAL and not (src / f / f"{s}.csv").exists()]
         return (not missing, "all files present" if not missing else "missing: " + ", ".join(missing))
 
     def sync(self, conn, settings: dict, since: str | None = None) -> dict:

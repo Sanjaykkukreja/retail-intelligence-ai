@@ -18,6 +18,7 @@ tools = ["sell_through", "discount_leakage", "category_performance", "top_skus",
 streams = ["products", "order_lines", "invoices", "refunds"]
 kpis = ["gross_margin_pct_28d", "avg_discount_pct_28d", "leakage_shortfall_28d", "refunds_28d", "net_revenue_28d"]
 finding_types = ["discount_leakage", "return_reason"]
+actions = ["email_team"]
 gather = [{ tool = "discount_leakage", args = { start = "$start", end = "$end" } }]
 starter_questions = ["Did the Diwali sale lose us money?", "Which categories are below our margin target?",
                      "Why are returns high in makeup?"]

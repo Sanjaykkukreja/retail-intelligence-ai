@@ -1,0 +1,71 @@
+# Playbooks: standing rules for routine team work. They run in the daily job (and from the Control tower button),
+# without the AI, so the routine is predictable and costs nothing. Agents still use ask_agent / hand_over themselves
+# when answering questions.
+#
+#   when     = a named work list has items      -> hand over to a colleague and/or prepare actions
+#   on_case  = a colleague handed me this kind of case -> accept it and act (this is how one agent responds to another)
+#   per      = "once" (default), "item" (one action per row) or "vendor" (one action per vendor)
+# Everything an action would send waits for the owner's approval. Keys make every run safe to repeat.
+
+[[playbooks]]
+id = "complaints_on_stuck_orders"
+agent = "customer_care"
+description = "Customers are chasing orders that are stuck in the warehouse"
+when = { worklist = "complaints_on_stuck_orders", min_items = 1 }
+hand_over = { to = "revenue_assurance", worklist = "complaints_on_stuck_orders", title = "{n} customers are chasing paid orders stuck in the warehouse", summary = "Open complaints whose orders are paid in billing but still PENDING in the warehouse past the stuck-order rule.", requested = "Get these orders dispatched (or cancelled and refunded) and tell me the dispatch dates, so the care team can reply." }
+[[playbooks.actions]]
+type = "email_team"
+to = "people:cx_lead"
+worklist = "complaints_on_stuck_orders"
+subject = "Reply today to {n} customers chasing stuck orders"
+message = "These customers have paid and their orders are stuck in the warehouse. I have handed the orders to Revenue assurance to get them dispatched. Please apologise, confirm the order is being dispatched, and do not promise a delivery date until the warehouse confirms."
+
+[[playbooks]]
+id = "revenue_assurance_acts_on_stuck_complaints"
+agent = "revenue_assurance"
+description = "Customer care handed over complaints about stuck orders"
+on_case = { from = "customer_care", worklist = "complaints_on_stuck_orders" }
+accept_note = "Accepted. I am asking the warehouse to dispatch every stuck paid order today, starting with the ones customers are chasing."
+[[playbooks.actions]]
+type = "handoff_department"
+to = "people:warehouse_lead"
+worklist = "stuck_orders"
+title = "Dispatch {n} paid orders stuck as PENDING ({case_items} customers already complaining)"
+due_days = 1
+message = "Customer care reports {case_items} customers chasing these orders (case #{case_id}). Please dispatch today or tell us which ones cannot ship."
+
+[[playbooks]]
+id = "late_vendor_pos"
+agent = "replenishment"
+description = "Vendors are late on purchase orders"
+when = { worklist = "overdue_pos", min_items = 1 }
+hand_over = { to = "customer_care", worklist = "overdue_pos", where = { out_of_stock_now = true }, title = "{name} is out of stock until the vendor delivers (PO {po_no}, {days_late} days late)", summary = "The vendor has missed the promised date and we have no stock. I have asked the vendor for a dispatch date.", requested = "Reply to customers asking about this item. Promise no date until the vendor confirms dispatch." }
+[[playbooks.actions]]
+type = "vendor_note"
+per = "item"
+po_no = "{po_no}"
+
+[[playbooks]]
+id = "customer_care_acts_on_out_of_stock"
+agent = "customer_care"
+description = "Replenishment handed over an item that is out of stock until a late vendor delivers"
+on_case = { from = "replenishment", worklist = "overdue_pos" }
+accept_note = "Accepted. Asking the care team to reply to customers waiting for this item, without promising a date."
+[[playbooks.actions]]
+type = "email_team"
+to = "people:cx_lead"
+worklist = "open_complaints"
+where = { category = "out_of_stock_query" }
+subject = "Reply to customers asking: {case_title}"
+message = "Replenishment reports (case #{case_id}): {case_title}. They have chased the vendor. Please reply to these customers today: apologise, say it is on its way, and offer to notify them when it is back. Do not promise a date."
+
+[[playbooks]]
+id = "reorder_before_stockout"
+agent = "replenishment"
+description = "SKUs will run out before a new order could arrive"
+when = { worklist = "reorder_at_risk", min_items = 1 }
+[[playbooks.actions]]
+type = "create_po_file"
+per = "vendor"
+vendor_id = "{vendor_id}"
+worklist = "reorder_at_risk"

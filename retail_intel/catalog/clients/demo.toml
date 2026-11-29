@@ -3,7 +3,7 @@
 id = "glowbasket"
 name = "GlowBasket (demo)"
 connectors = ["csv_files"]
-enabled_agents = ["chief_of_staff", "replenishment", "margin_control", "revenue_assurance", "ap_three_way_match"]
+enabled_agents = ["chief_of_staff", "replenishment", "margin_control", "revenue_assurance", "customer_care", "ap_three_way_match"]
 default_agent = "chief_of_staff"
 
 [connector_settings.csv_files]
@@ -11,3 +11,66 @@ source_dir = "data/source"
 
 [autonomy]
 # per-agent overrides, e.g. replenishment = 2 once draft POs are built
+
+# How the business wants stock managed. Owner-signed; the reorder planner uses only these numbers.
+[inventory_policy.default]
+lead_time_days = 21          # order to arrival
+safety_stock_days = 7        # buffer for demand swings and late vendors
+review_days = 7              # how often we place orders (weekly)
+moq_units = 48               # vendor minimum per SKU
+case_pack = 12               # order in multiples of this
+min_daily_demand = 0.2       # ignore SKUs selling less than this a day
+
+[inventory_policy.Skincare]
+vendor = "V01"
+lead_time_days = 21
+[inventory_policy.Haircare]
+vendor = "V02"
+lead_time_days = 18
+[inventory_policy.Makeup]
+vendor = "V03"
+lead_time_days = 28
+moq_units = 24
+case_pack = 6
+[inventory_policy."Bath & Body"]
+vendor = "V04"
+lead_time_days = 14
+[inventory_policy.Fragrance]
+vendor = "V05"
+lead_time_days = 35
+moq_units = 24
+case_pack = 6
+
+# Who actions may reach. Agents can only address people and vendors listed here (never an address the AI wrote).
+# Demo addresses use the reserved ".example" domain, so nothing can reach a real inbox by accident.
+[directory.people.owner]
+name = "Owner"
+email = "owner@glowbasket.example"
+[directory.people.warehouse_lead]
+name = "Warehouse lead"
+email = "warehouse@glowbasket.example"
+[directory.people.cx_lead]
+name = "Customer care lead"
+email = "care@glowbasket.example"
+[directory.people.purchase_manager]
+name = "Purchase manager"
+email = "purchase@glowbasket.example"
+[directory.people.finance_controller]
+name = "Finance controller"
+email = "finance@glowbasket.example"
+
+[directory.vendors.V01]
+name = "Dermalab Contract Manufacturing"
+email = "orders@dermalab.example"
+[directory.vendors.V02]
+name = "Keratin Labs India"
+email = "orders@keratinlabs.example"
+[directory.vendors.V03]
+name = "Chroma Cosmetics"
+email = "orders@chroma.example"
+[directory.vendors.V04]
+name = "Pure Suds Industries"
+email = "orders@puresuds.example"
+[directory.vendors.V05]
+name = "Attar House Fragrances"
+email = "orders@attarhouse.example"

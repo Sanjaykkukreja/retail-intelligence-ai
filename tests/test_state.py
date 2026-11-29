@@ -133,3 +133,23 @@ def test_connection_check_finds_common_mistakes():
         lines = diagnose_connection(url, timeout=0.5)
         assert any(not ok and expect in text for ok, text in lines), (url, lines)
         assert all("Pass123" not in text and "Pa@ss" not in text for _, text in lines)     # never shows the password
+
+
+@needs_pg
+def test_actions_and_hand_overs_survive_a_redeploy(world, tmp_path, store):
+    from retail_intel.platform import action_engine as ae, cases
+    from retail_intel.platform.catalog import active_agents, load_client
+    from retail_intel.platform.playbooks import run_playbooks
+    client = load_client()
+    conn = db.connect(fresh(world, tmp_path, "act1.db"))
+    run_playbooks(conn, client, active_agents(client))
+    aid = int(ae.list_actions(conn, "proposed")["id"].iloc[-1])
+    ae.approve(conn, aid, "Sanjay")
+    n_cases, n_actions = len(cases.list_cases(conn)), len(ae.list_actions(conn))
+    store.save(conn)
+    conn.close()
+    c2 = db.connect(fresh(world, tmp_path, "act2.db"))
+    StateStore("test", "glowbasket", connect=store._connect).restore(c2)
+    assert len(cases.list_cases(c2)) == n_cases and len(ae.list_actions(c2)) == n_actions
+    assert ae.get(c2, aid)["status"] == "sent" and len(ae.events(c2, aid)) == 3
+    assert run_playbooks(c2, client, active_agents(client))["new"].sum() == 0   # nothing re-proposed after a restart
