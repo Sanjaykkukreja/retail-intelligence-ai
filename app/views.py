@@ -7,6 +7,7 @@ Admin      Agents and data | Usage and history
 from __future__ import annotations
 
 import json
+import threading
 from types import SimpleNamespace
 
 import pandas as pd
@@ -32,7 +33,13 @@ from retail_intel.platform.registry import ACTIONS, CONNECTORS
 
 from style import CHART, card_title, page_header, pills, severity_label
 
-S = SimpleNamespace()        # conn, today, client, templates, agents, by_id, persist, briefing, db_path, pages
+class _RunState(threading.local):
+    """What one page run needs: conn, today, client, templates, agents, by_id, persist, briefing, db_path, pages, user.
+    Streamlit runs each visitor's page in its own thread, so this is kept per thread: two people (or two tabs) on the
+    app at once must never share a database connection or a signed-in user."""
+
+
+S = _RunState()
 
 
 # ------------------------------------------------------------------------------------------------ shared pieces

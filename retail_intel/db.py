@@ -9,7 +9,9 @@ import pandas as pd
 
 def connect(path: str | Path) -> sqlite3.Connection:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=30)   # waits if another step is writing
+    # waits if another step is writing. check_same_thread=False: Streamlit may run a button's callback in the next
+    # run's thread; Python's sqlite3 here is built serialized (threadsafety 3), so sharing a connection is safe.
+    conn = sqlite3.connect(str(path), timeout=30, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
 
