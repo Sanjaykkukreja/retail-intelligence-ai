@@ -151,6 +151,32 @@ def team_feed(limit: int = 8):
                     unsafe_allow_html=True)
 
 
+def sidebar_agents():
+    """Always visible: when the agents last ran, when they run next, and a button to run them now."""
+    from datetime import datetime, timezone
+
+    from retail_intel.platform import scheduler as sc
+    try:
+        sched = sc.get(S.conn, S.client)
+        last = sc.runs(S.conn, 1)
+        nxt = sc.next_slot(sched, datetime.now(timezone.utc)) if sched["enabled"] else None
+        when = ""
+        if len(last):
+            t = datetime.fromisoformat(last.iloc[0]["ts"]).astimezone(nxt.tzinfo if nxt else timezone.utc)
+            when = f"Last run {t.strftime('%d %b %H:%M')} ({int(last.iloc[0]['new_items'])} new)"
+        st.sidebar.caption("  \n".join(x for x in [when, f"Next {nxt.strftime('%a %H:%M')}" if nxt else "Schedule off"] if x))
+    except Exception:
+        pass
+    if st.sidebar.button("Run agents now", icon=":material/play_arrow:", key="sb_run", type="primary",
+                         disabled=not allowed("run_routines"), width="stretch"):
+        new = run_routines()
+        st.session_state["_run_note"] = (f"The agents found {len(new)} new items: see Issues." if len(new)
+                                         else "The agents ran: nothing new since the last run.")
+        st.rerun()
+    if st.session_state.get("_run_note"):
+        st.sidebar.success(st.session_state.pop("_run_note"))
+
+
 def run_routines():
     from retail_intel.platform import scheduler
     log = scheduler.run_routine(S.conn, S.client, S.agents, "manual", "app")["log"]
@@ -416,11 +442,8 @@ def page_control_tower():
     # 6. the team at work
     st.subheader("The team at work")
     with st.container(border=True):
-        c1, c2 = st.columns([3, 1.3])
-        c1.caption(f"{len(cases.list_cases(S.conn, status='open'))} open hand-overs between agents")
-        if c2.button("Run agent routines", icon=":material/play_arrow:", key="ct_run", disabled=not allowed("run_routines")):
-            new = run_routines()
-            st.success(f"{len(new)} new hand-overs and actions." if len(new) else "Nothing new: the team is up to date.")
+        st.caption(f"{len(cases.list_cases(S.conn, status='open'))} open hand-overs between agents · "
+                   "run the agents any time from the side bar")
         team_feed(5)
 
     # 7. the agents and the written briefing, out of the way
@@ -527,10 +550,10 @@ def page_roles():
     tab_iss, tab_data, tab_about = st.tabs([f"Issues ({len(open_mine)})", "Details", "How it is judged"])
     with tab_iss:
         sc = d["scorecard"]
-        c = st.columns(3)
-        c[0].metric("Waiting for you", int((open_mine["status"] == "waiting for you").sum()) if len(open_mine) else 0)
-        c[1].metric("In progress", int((open_mine["status"] == "in progress").sum()) if len(open_mine) else 0)
-        c[2].metric("Advice accepted", "-" if sc["acceptance_pct"] is None else f"{sc['acceptance_pct']:.0f}%")
+        nw = int((open_mine["status"] == "waiting for you").sum()) if len(open_mine) else 0
+        ni = int((open_mine["status"] == "in progress").sum()) if len(open_mine) else 0
+        st.caption(f"{nw} waiting for you · {ni} in progress"
+                   + ("" if sc["acceptance_pct"] is None else f" · {sc['acceptance_pct']:.0f}% of this role's advice accepted"))
         if oversees:
             st.caption("The Chief of staff answers for every role, so it sees every open issue; each row names its owner.")
         issue_rows(open_mine, f"ri_{t.id}_", empty="No open issues for this role.")
@@ -727,7 +750,9 @@ def page_decisions():
         c1, c2 = st.columns([2, 1.4])
         view = c1.segmented_control("Show", ["Waiting for you", "In progress", "All open", "Closed"],
                                     default="Waiting for you", key="iss_view") or "Waiting for you"
-        roles = ["All roles"] + [a.id for a in S.agents]
+        roles = ["All roles"] + [a.id for a in S.agents if "*" not in a.finding_types]
+        if st.session_state.get("iss_role") not in roles:
+            st.session_state["iss_role"] = "All roles"          # the chief of staff answers for all roles
         role = c2.selectbox("Role", roles, format_func=lambda x: x if x == "All roles" else agent_name(x), key="iss_role")
         df = allis
         df = {"Waiting for you": df[df["status"] == "waiting for you"], "In progress": df[df["status"] == "in progress"],
@@ -737,11 +762,6 @@ def page_decisions():
             df = df[df["owner"] == role]
         st.caption(f"{n['waiting for you']} waiting for you · {n['in progress']} in progress · "
                    f"{n['resolved'] + n['dismissed']} closed")
-        c1, _ = st.columns([1.4, 3])
-        if c1.button("Run agent routines now", icon=":material/play_arrow:", key="dec_run", disabled=not allowed("run_routines")):
-            new = run_routines()
-            st.success(f"{len(new)} new hand-overs and actions." if len(new) else "Nothing new.")
-            st.rerun()
         issue_rows(df, "il_", empty="Nothing here.")
     with tab_review:
         decisions_review()

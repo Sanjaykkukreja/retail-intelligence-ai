@@ -69,7 +69,7 @@ def tile_target(name: str, agents, here: str | None = None, label: str = "") -> 
     """Where a tile leads, and the link text. Issue counts open the waiting issues (for this role on a role page);
     a number owned by another role opens that role; a role's own number opens a question to its agent."""
     if name in ISSUE_TILES:
-        state = {"iss_view": "Waiting for you"}
+        state = {"iss_view": "Waiting for you", "iss_role": "All roles"}
         here_t = next((t for t in agents if t.id == here), None)
         if here_t is not None and "*" not in here_t.finding_types:
             state["iss_role"] = here

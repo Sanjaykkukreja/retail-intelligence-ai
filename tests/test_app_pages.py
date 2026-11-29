@@ -29,7 +29,7 @@ for case in json.loads(sys.argv[2]):
     except Exception as e:
         res = f"error {type(e).__name__}: {e}"
     ran = [x[1][0] for x in st.LOG if x[0] == "RUN"]
-    out.append(dict(res=res, ran=ran, state={k: v for k, v in st.session_state.items() if k in ("ask_agent", "dash_agent")},
+    out.append(dict(res=res, ran=ran, state={k: v for k, v in st.session_state.items() if k in ("ask_agent", "dash_agent", "iss_role", "iss_view")},
                     chat=len(st.session_state.get("chat", []) or []), metrics=[x[1][0] for x in st.LOG if x[0] == "METRIC"],
                     expanders=[str(x[1][0]) for x in st.LOG if x[0] == "expander" and x[1]],
                     md=" ".join(str(x[1][0]) for x in st.LOG if x[0] == "markdown" and x[1]),
@@ -60,13 +60,14 @@ def test_every_page_runs_and_buttons_land_right(world, tmp_path):
               dict(state={"_test_page": "Today"}, press=["ct_d_margin_control"]),
               dict(state={"_test_page": "Ask an agent", "ask_agent": "revenue_assurance"},
                    press=["sq_revenue_assurance_Are any paid orders stuck?"]),
-              dict(state={"_test_page": "Today"}, press=["ct_run"]),          # run the agent routines
+              dict(state={"_test_page": "Today"}, press=["sb_run"]),           # run the agents from the side bar
               dict(state={"_test_page": "Issues"}),                                # issues listed, one per problem
               dict(state={"_test_page": "Role dashboards", "dash_agent": "customer_care"}),   # its issues
               dict(state={"_test_page": "Today"}, press=["fu_Are we growing versus last year?"]),  # story follow-up
               dict(state={"_test_page": "Issues", "issue": "wl:overdue_pos"}),     # one issue, its actions inside
               dict(state={"_test_page": "Today"}, press=["tile_go_mtd_margin_pct"]),   # margin tile -> margin desk
-              dict(state={"_test_page": "Today"}, press=["tile_go_rupees_at_stake"])]  # decisions tile -> issues
+              dict(state={"_test_page": "Today"}, press=["tile_go_rupees_at_stake"]),  # decisions tile -> issues
+              dict(state={"_test_page": "Issues", "iss_role": "chief_of_staff"})]     # chief of staff = all roles
     out = run_cases(db_path, cases)
     for case, o in zip(cases, out):
         assert not o["res"].startswith("error"), (case, o["res"])
@@ -87,7 +88,9 @@ def test_every_page_runs_and_buttons_land_right(world, tmp_path):
     assert "Forward" in detail["buttons"] and "Dismiss" in detail["buttons"]
     assert margin_tile["res"] == "jumped" and margin_tile["state"]["dash_agent"] == "margin_control"
     assert dec_tile["res"] == "jumped"
-    assert "Critical" in decisions["md"]                                               # critical tag in the list
+    assert "Critical" in decisions["md"]
+    cos_list = out[n + 10]
+    assert cos_list["state"]["iss_role"] == "All roles" and any("›" not in b and len(b) > 30 for b in cos_list["buttons"])                                               # critical tag in the list
     cos = out[len(pages)]                                                               # first role page run
     assert any(b.endswith("›") for b in cos["buttons"])                                  # tiles link somewhere
 

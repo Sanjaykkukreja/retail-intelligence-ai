@@ -208,6 +208,7 @@ if store is None and _url:                      # a history store is configured 
 sidebar_brand(client.name, f"Data through {views.S.today} · {len(agents)} agents  \n{store_note}",
               str(HERE / "logo.svg"), str(HERE / "logo_icon.svg"))
 top_brand(client.name, f"{user.get('name') or user['email']} · {user['role']}")
+views.sidebar_agents()
 if auth_mode == "open":
     st.sidebar.warning("Open demo: anyone with the link can approve. Set APP_PASSWORD or Google sign-in in Secrets.")
 elif auth_mode == "sso":
