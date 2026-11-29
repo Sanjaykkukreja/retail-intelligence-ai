@@ -39,7 +39,7 @@ print("RESULT" + json.dumps(out))
 
 
 def run_cases(db_path, cases, **extra_env):
-    env = {**os.environ, "RI_DB_PATH": str(db_path), "ANTHROPIC_API_KEY": "", "SUPABASE_DB_URL": "", "APP_PASSWORD": "",
+    env = {**os.environ, "RI_DB_PATH": str(db_path), "ANTHROPIC_API_KEY": "", "SUPABASE_DB_URL": "", "APP_PASSWORD": "", "ADMIN_PASSWORD": "",
            **extra_env}
     r = subprocess.run([sys.executable, "-c", DRIVER, str(STUB), json.dumps(cases)], cwd=ROOT, env=env,
                        capture_output=True, text=True, timeout=600)
@@ -103,3 +103,27 @@ def test_a_password_keeps_strangers_out(world, tmp_path):
                               dict(state={"_test_page": "Today", "_gate_ok": True})], APP_PASSWORD="glow-2026")
     assert out[0]["res"] == "stopped" and out[0]["ran"] == []
     assert out[1]["res"] == "ran" and out[1]["ran"] == ["Today"]
+
+
+def test_sign_in_screen_for_own_accounts(world, tmp_path):
+    """With ADMIN_EMAILS and ADMIN_PASSWORD set, a new visitor sees the sign-in screen; a signed-in person gets in."""
+    db_path = tmp_path / "acc.db"
+    shutil.copy(world["db_path"], db_path)
+    me = {"email": "boss@brand.in", "name": "", "role": "admin"}
+    out = run_cases(db_path, [dict(state={"_test_page": "Today"}),
+                              dict(state={"_test_page": "Agents and data", "_user": me})],
+                    ADMIN_EMAILS="boss@brand.in", ADMIN_PASSWORD="Admin-pass-123")
+    assert out[0]["res"] == "stopped" and out[0]["ran"] == []
+    assert out[1]["res"] == "ran" and out[1]["ran"] == ["Agents and data"]
+
+
+def test_edit_tiles_swaps_one_number_for_another(world, tmp_path):
+    from retail_intel import db
+    from retail_intel.platform import home
+    db_path = tmp_path / "tiles.db"
+    shutil.copy(world["db_path"], db_path)
+    out = run_cases(db_path, [dict(state={"_test_page": "Today", "tcb_net_revenue_28d": False,
+                                          "tcb_aged_stock_value": True}, press=["tiles_save"])])
+    assert not out[0]["res"].startswith("error"), out[0]["res"]
+    tiles = home.get_tiles(db.connect(db_path), "demo (open link)")
+    assert "aged_stock_value" in tiles and "net_revenue_28d" not in tiles and len(tiles) == 6

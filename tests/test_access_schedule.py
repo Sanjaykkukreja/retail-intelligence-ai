@@ -122,3 +122,81 @@ def test_ledger_judges_against_the_baseline(conn, client):
     conn.commit()
     row = ledger.review(conn).set_index("key").loc["t:1"]
     assert row["status"] == "improved"                                               # now far below the baseline
+
+
+# ------------------------------------------------------------------ own accounts (email + password)
+def test_accounts_mode_needs_admin_email_and_password(monkeypatch):
+    monkeypatch.delenv("APP_PASSWORD", raising=False)
+    monkeypatch.setenv("ADMIN_EMAILS", "boss@brand.in")
+    monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+    assert access.mode(False) == "open"
+    monkeypatch.setenv("ADMIN_PASSWORD", "Admin-pass-123")
+    assert access.mode(False) == "accounts" and access.mode(True) == "sso"
+
+
+def test_admin_adds_a_person_who_sets_their_own_password(conn, monkeypatch):
+    monkeypatch.setenv("ADMIN_EMAILS", "boss@brand.in")
+    monkeypatch.setenv("ADMIN_PASSWORD", "Admin-pass-123")
+    admin, _ = access.sign_in(conn, "Boss@Brand.in", "Admin-pass-123")
+    assert admin["role"] == "admin"
+    access.add_member(conn, "asha@brand.in", "approver", "Asha", by="boss@brand.in")
+    first = access.first_password()
+    access.set_password(conn, "asha@brand.in", first, must_change=True)
+    u, _ = access.sign_in(conn, "asha@brand.in", first)
+    assert u["must_change"] and u["role"] == "approver"
+    with pytest.raises(ValueError):
+        access.set_password(conn, "asha@brand.in", "short")
+    access.set_password(conn, "asha@brand.in", "Better-pass-42")
+    assert access.sign_in(conn, "asha@brand.in", first)[0] is None
+    u, _ = access.sign_in(conn, "asha@brand.in", "Better-pass-42")
+    assert u and not u["must_change"]
+    stored = conn.execute("select pw_hash from members where email='asha@brand.in'").fetchone()[0]
+    assert stored.startswith("pbkdf2_sha256$") and "Better" not in stored               # only a salted hash is kept
+    assert access.sign_in(conn, "nobody@brand.in", "x")[0] is None
+
+
+def test_wrong_passwords_lock_the_account(conn):
+    access.add_member(conn, "ravi@brand.in", "manager")
+    access.set_password(conn, "ravi@brand.in", "Good-pass-123")
+    t0 = datetime(2026, 11, 29, 10, 0)
+    for _ in range(access.MAX_TRIES):
+        assert access.sign_in(conn, "ravi@brand.in", "wrong", now=t0)[0] is None
+    user, why = access.sign_in(conn, "ravi@brand.in", "Good-pass-123", now=t0)
+    assert user is None and "Try again in" in why                                     # right password, still locked
+    assert access.sign_in(conn, "ravi@brand.in", "Good-pass-123", now=datetime(2026, 11, 29, 10, 16))[0]
+
+
+def test_remembered_browser_and_how_it_is_revoked(conn):
+    from datetime import timedelta
+    access.add_member(conn, "asha@brand.in", "approver")
+    access.set_password(conn, "asha@brand.in", "Better-pass-42")
+    tok = access.start_session(conn, "asha@brand.in")
+    assert access.session_user(conn, tok)["email"] == "asha@brand.in"
+    assert conn.execute("select count(*) from login_sessions where token_hash = ?", (tok,)).fetchone()[0] == 0  # hash only
+    assert access.session_user(conn, tok, now=datetime.now() + timedelta(days=31)) is None      # expires
+    assert access.session_user(conn, "made-up-token") is None
+    access.end_session(conn, tok)                                                                # sign out
+    assert access.session_user(conn, tok) is None
+    tok = access.start_session(conn, "asha@brand.in")
+    access.set_password(conn, "asha@brand.in", "Another-pass-77")                              # reset = signed out
+    assert access.session_user(conn, tok) is None
+    tok = access.start_session(conn, "asha@brand.in")
+    access.set_active(conn, "asha@brand.in", False)                                             # removed = signed out
+    assert access.session_user(conn, tok) is None
+    assert STATE_TABLES["login_sessions"] == "replace"
+
+
+def test_email_directory_edits_reach_the_agents(conn, client):
+    from retail_intel.platform import directory
+    import copy
+    c2 = copy.deepcopy(client)
+    with pytest.raises(ValueError):
+        directory.save(conn, c2, "people", "warehouse_lead", "Ramesh", "not-an-email")
+    directory.save(conn, c2, "people", "warehouse_lead", "Ramesh (warehouse)", "ramesh@glowbasket.in")
+    directory.save(conn, c2, "vendor", "V01", "", "orders@vendor-one.in")
+    assert ae.resolve(c2, "people:warehouse_lead") == ("people:warehouse_lead", "Ramesh (warehouse)", "ramesh@glowbasket.in")
+    assert ae.resolve(c2, "vendor:V01")[2] == "orders@vendor-one.in"
+    c3 = copy.deepcopy(client)
+    directory.apply(conn, c3)                                                    # what the scheduler and app do at start
+    assert ae.resolve(c3, "people:warehouse_lead")[2] == "ramesh@glowbasket.in"
+    assert STATE_TABLES["directory_entries"] == "replace"

@@ -40,6 +40,8 @@ STATE_TABLES = {
     "decisions_ledger": "replace",
     "routine_runs": "append",
     "members": "replace",
+    "login_sessions": "replace",
+    "directory_entries": "replace",
     "issue_state": "replace",
     "issue_events": "append",
 }
@@ -185,8 +187,9 @@ def _ensure_local_tables(conn) -> None:
     scheduler.ensure(conn)
     from . import access
     access.ensure(conn)
-    from . import issues
+    from . import directory, issues
     issues.ensure(conn)
+    directory.ensure(conn)
     ensure_recs(conn)
     ensure_messages(conn)
     action_engine.ensure(conn)

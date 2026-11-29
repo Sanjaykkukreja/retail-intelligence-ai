@@ -318,18 +318,33 @@ def _growth_map_html(g: pd.DataFrame) -> str:
 
 
 def _edit_tiles():
+    """Tick up to six numbers, grouped by the role that owns them. Untick one to make room for another."""
     from retail_intel.platform import home
     choices = home.tile_choices()
+    current = home.get_tiles(S.conn, who())
+    groups: dict[str, list[str]] = {}
+    for name in choices:
+        groups.setdefault(home.tile_owner(name, S.agents) or "Company", []).append(name)
     with st.popover("Edit tiles", icon=":material/tune:"):
-        st.caption(f"Pick up to {home.MAX_TILES} numbers for the top of this page. A removed tile only leaves this page: "
-                   "the agents still raise the problem under Needs you.")
-        picked = st.multiselect("Your tiles", list(choices), default=home.get_tiles(S.conn, who()), format_func=choices.get,
-                                max_selections=home.MAX_TILES, key="tiles_pick", label_visibility="collapsed")
+        picked = [n for n in choices if st.session_state.get(f"tcb_{n}", n in current)]
+        st.caption(f"**{len(picked)} of {home.MAX_TILES} chosen.** Untick one to make room for another. A removed tile "
+                   "only leaves this page: the agents still raise the problem under Needs you.")
+        for owner, names in sorted(groups.items(), key=lambda kv: (kv[0] != "Chief of staff", kv[0])):
+            st.markdown(f"**{owner}**")
+            for n in names:
+                on = st.session_state.get(f"tcb_{n}", n in current)
+                st.checkbox(choices[n], value=n in current, key=f"tcb_{n}",
+                            disabled=(not on) and len(picked) >= home.MAX_TILES)
         c1, c2 = st.columns(2)
         if c1.button("Save", type="primary", key="tiles_save"):
-            home.set_tiles(S.conn, picked, who()); S.persist(); st.rerun()
+            ticked = lambda n: st.session_state.get(f"tcb_{n}", n in current)
+            chosen = [n for n in current if ticked(n)] + [n for n in choices if ticked(n) and n not in current]
+            home.set_tiles(S.conn, chosen, who()); S.persist(); st.rerun()
         if c2.button("Reset to default", key="tiles_reset"):
-            home.set_tiles(S.conn, None, who()); S.persist(); st.session_state.pop("tiles_pick", None); st.rerun()
+            home.set_tiles(S.conn, None, who()); S.persist()
+            for n in choices:
+                st.session_state.pop(f"tcb_{n}", None)
+            st.rerun()
 
 
 def page_control_tower():
@@ -833,39 +848,83 @@ def page_trends():
 
 # ------------------------------------------------------------------------------------------------ Admin
 def people_and_access():
-    """Members of this company, their roles, and how sign-in is set up."""
-    from retail_intel.platform import access
+    """Who may sign in and with which role; who receives the agents' emails."""
+    from retail_intel.platform import access, directory
+    mode = getattr(S, "auth_mode", "open")
     mode_text = {"sso": "Google sign-in: only the people below (and ADMIN_EMAILS) can enter.",
+                 "accounts": "Email and password: the people below sign in with their own password; browsers they "
+                             "ticked 'keep me signed in' on stay signed in for 30 days.",
                  "password": "Shared app password: everyone with the password is one 'shared login' "
-                             f"({access.shared_user()['role']}). Set up Google sign-in to name each person.",
-                 "open": "Open demo: anyone with the link is an admin. Set APP_PASSWORD or Google sign-in in Secrets."}
-    st.markdown(f"**Sign-in:** {mode_text.get(getattr(S, 'auth_mode', 'open'), '')}  \n**You:** {who()} ({S.user['role'] if getattr(S, 'user', None) else '-'})")
-    table(pd.DataFrame([dict(role=r, can=", ".join(access.PERMISSIONS[p] for p in ps if p != "view"), meaning=access.ROLE_HELP[r])
-                        for r, ps in access.ROLES.items()]))
+                             f"({access.shared_user()['role']}). Set ADMIN_EMAILS and ADMIN_PASSWORD to give each person "
+                             "their own sign-in.",
+                 "open": "Open demo: anyone with the link is an admin. Set ADMIN_EMAILS and ADMIN_PASSWORD in Secrets."}
+    st.markdown(f"**Sign-in:** {mode_text.get(mode, '')}  \n**You:** {who()} ({S.user['role'] if getattr(S, 'user', None) else '-'})")
+    with st.expander("What each role can do"):
+        table(pd.DataFrame([dict(role=r, can=", ".join(access.PERMISSIONS[p] for p in ps if p != "view"))
+                            for r, ps in access.ROLES.items()]))
     m = access.members(S.conn)
     if len(m):
-        table(m.assign(active=m["active"].map({1: "yes", 0: "no"})))
-    if not allowed("manage_members"):
+        show = m.assign(active=m["active"].map({1: "yes", 0: "no"}),
+                        password=m["pw_hash"].notna().map({True: "set", False: "-"}) if "pw_hash" in m else "-")
+        table(show[[c for c in ["email", "name", "role", "active", "password", "last_login", "added_by"] if c in show]])
+    if allowed("manage_members"):
+        st.markdown("**Add a person**")
+        with st.form("member_add", clear_on_submit=True):
+            c1, c2, c3 = st.columns([2, 1.4, 1])
+            email = c1.text_input("Email")
+            name = c2.text_input("Name")
+            role = c3.selectbox("Role", list(access.ROLES), index=1)
+            if st.form_submit_button("Add person", type="primary"):
+                try:
+                    access.add_member(S.conn, email, role, name, by=who())
+                    first = access.first_password()
+                    access.set_password(S.conn, email, first, must_change=True, by=who())
+                    S.persist()
+                    st.session_state["_new_pw"] = (email.strip().lower(), first)
+                    st.rerun()
+                except ValueError as e:
+                    st.error(str(e))
+        if st.session_state.get("_new_pw"):
+            em, pw = st.session_state["_new_pw"]
+            st.success(f"Send {em} the app link and this first password (shown once). They choose their own at first sign-in.")
+            st.code(pw, language=None)
+            if st.button("Done, I have sent it", key="np_done"):
+                st.session_state.pop("_new_pw"); st.rerun()
+        if len(m):
+            c1, c2, c3 = st.columns([2, 1, 1])
+            pick = c1.selectbox("Person", list(m["email"]), key="mem_pick")
+            if c2.button("Reset password", key="mem_reset"):
+                first = access.first_password()
+                access.set_password(S.conn, pick, first, must_change=True, by=who()); S.persist()
+                st.session_state["_new_pw"] = (pick, first); st.rerun()
+            if c3.button("Remove access", key="mem_off_b"):
+                try:
+                    access.set_active(S.conn, pick, False, by=who()); S.persist(); st.rerun()
+                except ValueError as e:
+                    st.error(str(e))
+    else:
         st.caption("Only admins can add people or change roles.")
-        return
-    with st.form("member_add", clear_on_submit=True):
-        c1, c2, c3 = st.columns([2, 1.4, 1])
-        email = c1.text_input("Email")
-        name = c2.text_input("Name")
-        role = c3.selectbox("Role", list(access.ROLES), index=1)
-        if st.form_submit_button("Add or update", type="primary"):
-            try:
-                access.add_member(S.conn, email, role, name, by=who()); S.persist(); st.success("Saved."); st.rerun()
-            except ValueError as e:
-                st.error(str(e))
-    if len(m):
-        c1, c2 = st.columns([2, 1])
-        pick = c1.selectbox("Remove access for", list(m[m["active"] == 1]["email"]), key="mem_off")
-        if c2.button("Remove access", key="mem_off_b") and pick:
-            try:
-                access.set_active(S.conn, pick, False, by=who()); S.persist(); st.rerun()
-            except ValueError as e:
-                st.error(str(e))
+
+    st.markdown("**Who receives the agents' emails**")
+    st.caption("Agents can only send to these addresses. Addresses ending in .example are demo ones: those emails stay "
+               "in the outbox, or go to DEMO_EMAIL_TO if set. Saved privately, never in the code.")
+    d = directory.table(S.client)
+    table(d.rename(columns={"kind": "type", "key": "id"}))
+    if allowed("manage_members"):
+        with st.form("dir_edit"):
+            opts = [f"{r.kind}:{r.key}" for r in d.itertuples()]
+            pick = st.selectbox("Who", opts, format_func=lambda x: f"{d.set_index(['kind', 'key']).loc[tuple(x.split(':', 1)), 'name']} ({x})")
+            c1, c2 = st.columns(2)
+            nm = c1.text_input("Name (as it appears in emails)")
+            em = c2.text_input("Email address")
+            if st.form_submit_button("Save address", type="primary"):
+                kind, key = pick.split(":", 1)
+                try:
+                    cur = d.set_index(["kind", "key"]).loc[(kind, key)]
+                    directory.save(S.conn, S.client, kind, key, nm or cur["name"], em, by=who()); S.persist()
+                    st.success("Saved. New emails go to this address."); st.rerun()
+                except ValueError as e:
+                    st.error(str(e))
 
 
 def schedule_settings():

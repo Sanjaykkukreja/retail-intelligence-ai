@@ -13,6 +13,11 @@ role names, so roles can change without touching the screens.
 | admin | everything, incl. business rules, the schedule and people |
 
 **Sign-in modes**, picked automatically from what is in Secrets, strongest first:
+- **Email and password** (`ADMIN_EMAILS` + `ADMIN_PASSWORD`): our own sign-in screen. You sign in as admin with the
+  password you set in Secrets, add each person in the app with a first password, and they choose their own at first
+  sign-in. "Keep me signed in on this browser" keeps them in for 30 days (Safari: renewed on every visit, at most 7
+  days without a visit). Passwords are stored only as salted hashes; 5 wrong tries lock an account for 15 minutes;
+  resetting a password or removing a person signs them out of every browser. (If Google sign-in is also set, Google wins.)
 - **Google sign-in** (`[auth]` block): each person signs in with their own Google account; only members and
   `ADMIN_EMAILS` get in. We never see or store passwords.
 - **App password** (`APP_PASSWORD`): one shared password, everyone is "shared login" with `APP_PASSWORD_ROLE`
@@ -24,6 +29,20 @@ with the rest of the history. Each person keeps their own six tiles on Today.
 
 Later, without redesign: Microsoft sign-in (same `[auth]` block, different provider), approval limits by amount,
 department-scoped approvers, several companies in one deployment (rows are already keyed by company).
+
+### Switch on email and password sign-in (5 minutes) - recommended
+1. share.streamlit.io, your app, **Manage app**, the three dots, **Settings**, **Secrets**.
+2. Add near the top (above any line that starts with `[`), with your own email and a strong password:
+   ```
+   ADMIN_EMAILS = "your.email@gmail.com"
+   ADMIN_PASSWORD = "a-long-password-only-you-know"
+   ```
+3. Save. The app restarts and shows the sign-in screen. Sign in with that email and password, tick
+   "Keep me signed in on this browser".
+4. **Agents and data, People and access, Add a person**: email, name, role, **Add person**. The app shows a first
+   password once (for example `Lotus-amber-482`). Send the person the app link and that password.
+5. They open the link, sign in, choose their own password, and stay signed in on that browser.
+6. Forgot password: **Reset password** shows a new first password. Someone leaves: **Remove access**.
 
 ### Switch on the app password (2 minutes)
 1. share.streamlit.io, your app, **Manage app**, the three dots, **Settings**, **Secrets**.
@@ -104,7 +123,16 @@ no change (within 5%) or worse. **Today** shows the last 7 days in one line.
 All dates are data dates. The demo data stops on 23 Nov, so in the demo every decision honestly shows "waiting for
 new data". With a live data feed the verdicts fill in by themselves.
 
-## 4. Real emails
+## 4. Who receives the agents' emails
+
+The agents can only email people and vendors in the directory (warehouse lead, customer care lead, purchase manager,
+merchandiser, finance controller, owner, and each vendor). The demo uses made-up `.example` addresses.
+
+To put in real addresses: **Agents and data, People and access**, section **Who receives the agents' emails**: pick
+who, type the name and the email, **Save address**. Saved privately in the database (not in the public code), used by
+the app and by the scheduled runs from then on.
+
+## 5. Real emails
 
 Without an email account, approved emails go to the outbox (Decisions, Sent). To send real email from Gmail:
 1. Your Google account needs 2-Step Verification (myaccount.google.com, Security).
@@ -122,7 +150,7 @@ Without an email account, approved emails go to the outbox (Decisions, Sent). To
    marked "[DEMO for ...]". Remove it when a real client's directory has real addresses.
 5. Test: approve any action, then open Decisions, Sent. It should say "emailed (demo redirect)", and the email arrives.
 
-## 5. Issues, decisions, actions
+## 6. Issues, decisions, actions
 
 - **Issue**: what is wrong, sized in rupees, owned by one role. Comes from the checks (a finding) or from an agent's
   routine (for example "Purchase orders past the vendor's promised date").

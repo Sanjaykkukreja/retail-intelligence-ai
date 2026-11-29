@@ -43,7 +43,7 @@ try:
     for _k in ("ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_ROUTER_MODEL", "AGENT_PROVIDER", "OPENAI_API_KEY",
                "OPENAI_MODEL", "CLIENT_CONFIG_TOML", "SUPABASE_DB_URL",
                "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "DEMO_EMAIL_TO",
-               "APP_PASSWORD", "APP_PASSWORD_ROLE", "ADMIN_EMAILS"):
+               "APP_PASSWORD", "APP_PASSWORD_ROLE", "ADMIN_EMAILS", "ADMIN_PASSWORD"):
         if _k in st.secrets:
             os.environ[_k] = str(st.secrets[_k])        # always take the latest value from Secrets
 except Exception:  # no secrets configured (e.g. on a laptop) - fine
@@ -124,9 +124,11 @@ def persist():
 
 
 # The door: nobody gets past this line without signing in (or the app password), unless it is the open demo.
-from gate import sign_in
+from retail_intel.platform import directory as _directory
+_directory.apply(conn, client)                   # real email addresses set in the app (private database)
+from gate import sign_in, sign_out
 from retail_intel.platform import access
-user, auth_mode = sign_in(conn, client.name)
+user, auth_mode = sign_in(conn, client.name, persist)
 
 
 @st.cache_data(show_spinner="Building today's briefing...")
@@ -213,6 +215,8 @@ if auth_mode == "open":
     st.sidebar.warning("Open demo: anyone with the link can approve. Set APP_PASSWORD or Google sign-in in Secrets.")
 elif auth_mode == "sso":
     st.sidebar.button("Sign out", on_click=st.logout, key="signout")
+elif auth_mode == "accounts":
+    st.sidebar.button("Sign out", on_click=sign_out, args=(conn, persist), key="signout")
 nav = st.navigation({
     "Overview": [PAGES["Control tower"], PAGES["Ask an agent"]],
     "Work": [PAGES["Role dashboards"], PAGES["Decisions"], PAGES["Trends and stock"]],

@@ -73,6 +73,8 @@ def _tick(force: bool = False) -> int:
         store.restore(conn)
     else:
         print("No SUPABASE_DB_URL: running on local state only (the app will not see this run).")
+    from .platform import directory
+    directory.apply(conn, client)                                  # real addresses saved in the app
     now = datetime.now(timezone.utc)
     s = scheduler.get(conn, client)
     slot = None if force else scheduler.due(conn, s, now)
