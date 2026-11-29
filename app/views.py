@@ -672,8 +672,13 @@ def issue_rows(df: pd.DataFrame, key_prefix: str, empty: str = "No issues here."
             line = r["next_step"]
             if pd.notna(r.get("latest_items")) and r.get("latest_items") is not None:
                 line += f" · {int(r['latest_items'])} now"
-                if pd.notna(r.get("actioned_items")) and r.get("actioned_items") is not None and r["status"] != "open":
-                    line += f" (was {int(r['actioned_items'])} when actioned)"
+                moves = [f"+{int(r['new_last_run'])} new" if r.get("new_last_run") else "",
+                         f"−{int(r['cleared_last_run'])} cleared" if r.get("cleared_last_run") else ""]
+                moves = [m for m in moves if m]
+                if moves:
+                    line += f" ({', '.join(moves)} since the last run)"
+                if pd.notna(r.get("oldest_item")) and r.get("oldest_item"):
+                    line += f" · oldest since {_when(r['oldest_item'])}"
             st.caption(line)
 
 
@@ -735,7 +740,15 @@ def issue_detail(key: str):
             hist = " → ".join(f"{int(x['items'])} on {_when(x['date'])}" if pd.notna(x["items"]) else
                               f"{'still there' if x['is_current'] else 'gone'} on {_when(x['date'])}" for _, x in sn.tail(6).iterrows())
             st.caption(f"Each agent run: {hist}")
-        rows = issues.data_rows(S.conn, S.client, key)
+        ch = issues.item_changes(S.conn, key)
+        if ch.get("previous_run"):
+            st.markdown(f"Since the last run ({_when(ch['previous_run'])}): **+{ch['new_last_run']} new**, "
+                        f"**−{ch['cleared_last_run']} cleared**, {ch['now']} now"
+                        + (f" · oldest waiting since {_when(ch['oldest'])}" if ch.get("oldest") else ""))
+        if ch.get("actioned_on"):
+            st.markdown(f"Since you acted ({_when(ch['actioned_on'])}): **{ch['new_since_action']} new**, "
+                        f"{ch['still_from_before']} of the earlier ones still there, {ch['cleared_since_action']} cleared")
+        rows = issues.data_rows(S.conn, S.client, key, with_age=True)
         if len(rows):
             table(rows.head(200))
             st.download_button("Download all rows (CSV)", ae.to_csv(rows), file_name=f"{key.replace(':', '_')}.csv",

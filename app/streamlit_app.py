@@ -85,6 +85,18 @@ if not ((Path(_SRC) / "marketing" / "approved_offers.csv").exists()
     with st.spinner("Adding the approved-offers register and last year's sales history (about a minute)..."):
         generate_commercial(_SRC, _TRUTH)
         run_pipeline()
+# ... and the demo stops on 23 Nov: add the days since (24-29 Nov) so issues can be seen changing over time.
+_EXTENDED = False
+from retail_intel.platform.catalog import load_client as _lc
+if (Path(_SRC) / "wms" / "wms_stock_snapshots.csv").exists() and _lc().id == "demo" \
+        and not os.environ.get("RI_DB_PATH"):          # never when pointed at a test copy
+    from retail_intel.synth.extend_days import THROUGH, extend, last_day
+    if last_day(_SRC) < THROUGH:
+        from retail_intel.pipeline import run_pipeline
+        with st.spinner("Adding six more days of trading to the demo (about a minute)..."):
+            extend(_SRC, _TRUTH)
+            run_pipeline()
+            _EXTENDED = True
 
 conn = db.connect(DB_PATH)
 load_plugins()
@@ -194,6 +206,9 @@ if store is not None:
         except Exception:
             pass
 try:
+    if _EXTENDED:                                # new days of data: let the agents look at them once now
+        scheduler.run_routine(conn, client, agents, "data update", "app")
+        persist()
     if scheduler.tick(conn, client, agents, source="app"):
         persist()
 except Exception as _e:                          # the schedule must never stop the app opening

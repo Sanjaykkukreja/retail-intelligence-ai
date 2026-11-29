@@ -167,3 +167,26 @@ Without an email account, approved emails go to the outbox (Decisions, Sent). To
 - **Every run**: closes issues that are no longer detected, reopens an actioned issue that got 25% worse than when it
   was actioned, and reopens a closed one still detected a week later. Reminders that are due show on Today under
   Needs you.
+
+## 7. How issues behave over time (tested with six more days of data)
+
+Rule: **one issue per kind of problem** (all stuck orders together, all late POs together), never one per order or
+per day. Inside it, **every item is tracked**: when it was first seen, whether it is still there.
+
+Each run records, per issue: how many now, how many **new** since the last run, how many **cleared**, and the oldest.
+Once someone has acted, it also records what changed **since the action**.
+
+| Situation | What happens |
+|---|---|
+| Fewer items, a few new ones | Stays where it is; the row says "8 new since you acted" |
+| Many new items after you acted (at least 3 and 20% of what you acted on) | Reopens: "5 new since it was actioned; 4 of the earlier ones still there" |
+| Grows 25% beyond what you acted on | Reopens: "got worse" |
+| Problem gone (all items cleared, stock back) | Closes itself: "No longer detected" / "Back in stock" |
+| A new problem of a different kind or item | A new issue, tagged with the day it was first seen |
+
+What the test week showed (demo data 24-29 Nov, after acting on 23 Nov):
+- Stuck orders 73 → 51: 30 dispatched, 43 still stuck, 8 new. Stays actioned, flagged "8 new since you acted".
+- Late POs 6 → 9: 2 received, 5 more past their date. Reopened.
+- Orders shipped without an invoice 48 → 28: 20 billed. Stays actioned with its reminder.
+- Face wash: stock landed 27 Nov. Closed itself, "Back in stock".
+- A new stockout (Shea Butter Night Cream) arrived as a new issue.

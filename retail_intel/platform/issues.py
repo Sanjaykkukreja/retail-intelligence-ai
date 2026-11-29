@@ -43,6 +43,7 @@ REMIND_DAYS = {"paid_not_dispatched": 2, "dispatched_not_billed": 3, "stockout":
 OPEN = ("open",)
 ORDER = {"open": 0, "actioned": 1, "closed": 2}
 WORSE = 1.25                     # reopen an actioned issue when it has 25% more items than when it was actioned
+NEW_ITEMS_REOPEN = (3, 0.2)      # ... or when at least max(3, 20% of what was actioned) NEW items appeared since
 CLOSED_RECHECK_DAYS = 7
 _DATE = re.compile(r":\d{4}-\d{2}-\d{2}$")
 
@@ -67,12 +68,15 @@ def ensure(conn) -> None:
     conn.execute("""create table if not exists issue_state (key text primary key, owner text, status text, note text,
                     updated_by text, updated_at text)""")
     have = {r[1] for r in conn.execute("pragma table_info(issue_state)")}
-    for col, typ in (("reminder_on", "text"), ("actioned_at", "text"), ("actioned_items", "real"), ("last_action", "text")):
+    for col, typ in (("reminder_on", "text"), ("actioned_at", "text"), ("actioned_items", "real"), ("last_action", "text"),
+                     ("actioned_on", "text")):
         if col not in have:
             conn.execute(f"alter table issue_state add column {col} {typ}")
     conn.execute("create table if not exists issue_events (key text, ts text, actor text, event text, note text)")
     conn.execute("""create table if not exists issue_snapshots (key text, date text, is_current integer, items real,
                     impact_inr real, primary key (key, date))""")
+    conn.execute("""create table if not exists issue_items (key text, item text, first_seen text, last_seen text,
+                    primary key (key, item))""")
     conn.commit()
 
 
@@ -175,9 +179,16 @@ def _normalise(conn) -> None:
 
 
 def _current_keys(conn) -> set[str]:
+    """Issues whose problem is still there. A stockout finding stays 'current' for a while after stock is back (it
+    still reports the sales lost), so for stockouts the problem is only there while it is ongoing."""
     if not db.table_exists(conn, "findings"):
         return set()
-    return {issue_key_of(r[0]) for r in conn.execute("select id from findings where is_current = 1")}
+    out = set()
+    for fid, typ, ongoing in conn.execute("select id, type, ongoing from findings where is_current = 1"):
+        if typ == "stockout" and not ongoing:
+            continue
+        out.add(issue_key_of(fid))
+    return out
 
 
 def list_issues(conn, agents, include_closed: bool = True) -> pd.DataFrame:
@@ -245,7 +256,13 @@ def list_issues(conn, agents, include_closed: bool = True) -> pd.DataFrame:
             nxt = ("Reminder due: check back" if due else f"Check back on {reminder}" if reminder else "Actioned, no reminder")
         else:
             nxt = (st["note"] if st is not None and isinstance(st["note"], str) and st["note"] else "Closed")
+        ch = item_changes(conn, key) if len(sn) else {}
+        if status == "actioned" and ch.get("new_since_action"):
+            nxt = f"{ch['new_since_action']} new since you acted · " + nxt
         rows.append(dict(key=key, title=title, type=r["type"] if r is not None else key.split(":")[1],
+                         new_last_run=ch.get("new_last_run", 0), cleared_last_run=ch.get("cleared_last_run", 0),
+                         new_since_action=ch.get("new_since_action"), still_from_before=ch.get("still_from_before"),
+                         oldest_item=ch.get("oldest"),
                          owner=owner, owner_name=names.get(owner, owner),
                          severity=r["severity"] if r is not None else "medium",
                          impact_inr=float(r["est_impact_inr"]) if r is not None and pd.notna(r["est_impact_inr"]) else None,
@@ -258,7 +275,8 @@ def list_issues(conn, agents, include_closed: bool = True) -> pd.DataFrame:
                          rec_id=int(r["id"]) if r is not None else None, source="finding" if r is not None else "routine"))
     cols = ["key", "title", "type", "owner", "owner_name", "severity", "impact_inr", "status", "reminder_on",
             "reminder_due", "next_step", "prepared", "first_seen", "detected_now", "latest_items", "latest_date",
-            "actioned_items", "last_action", "rec_id", "source"]
+            "actioned_items", "last_action", "rec_id", "source", "new_last_run", "cleared_last_run",
+            "new_since_action", "still_from_before", "oldest_item"]
     df = pd.DataFrame(rows, columns=cols)
     df["critical"] = df["severity"] == "high"
     if not include_closed:
@@ -278,7 +296,44 @@ def counts(conn, agents) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ one issue
-def data_rows(conn, client, key: str) -> pd.DataFrame:
+def _item_ids(rows: pd.DataFrame, wl_key: str | None) -> list[str]:
+    if rows is None or rows.empty:
+        return []
+    col = wl_key if wl_key and wl_key in rows.columns else rows.columns[0]
+    return [str(x) for x in rows[col].dropna().unique()]
+
+
+def _wl_of(key: str) -> str | None:
+    return key[3:] if key.startswith("wl:") else TYPE_WORKLIST.get(key.split(":")[0])
+
+
+def item_changes(conn, key: str) -> dict:
+    """What moved inside an issue: new and cleared items at the last run, and since it was actioned."""
+    ensure(conn)
+    dates = [r[0] for r in conn.execute("select date from issue_snapshots where key = ? order by date", (key,))]
+    if not dates:
+        return {}
+    last = dates[-1]
+    prev = dates[-2] if len(dates) > 1 else None
+    it = db.read(conn, "select * from issue_items where key = ?", (key,))
+    if it.empty:
+        return {}
+    cur = it[it["last_seen"] == last]
+    st = conn.execute("select actioned_on from issue_state where key = ?", (key,)).fetchone()
+    acted = st[0] if st and st[0] else None
+    out = dict(now=len(cur), last_run=last, previous_run=prev,
+               new_last_run=int((cur["first_seen"] == last).sum()) if prev else 0,
+               cleared_last_run=int((it["last_seen"] == prev).sum()) if prev else 0,
+               oldest=cur["first_seen"].min() if len(cur) else None)
+    if acted:
+        before = it[it["first_seen"] <= acted]
+        out.update(actioned_on=acted, new_since_action=int((cur["first_seen"] > acted).sum()),
+                   still_from_before=int((cur["first_seen"] <= acted).sum()),
+                   cleared_since_action=int((before["last_seen"] < last).sum()))
+    return out
+
+
+def data_rows(conn, client, key: str, with_age: bool = False) -> pd.DataFrame:
     """The current rows behind an issue (the stuck orders, the late POs, the SKUs), for one-tap review and download."""
     from .action_engine import worklist_rows
     from .registry import WORKLISTS, load_plugins
@@ -287,10 +342,18 @@ def data_rows(conn, client, key: str) -> pd.DataFrame:
     wl = key[3:] if key.startswith("wl:") else TYPE_WORKLIST.get(typ)
     if wl and wl in WORKLISTS.names():
         try:
-            df, _ = worklist_rows(conn, client, wl)
-            return df
+            df, spec = worklist_rows(conn, client, wl)
         except Exception:
             return pd.DataFrame()
+        if with_age and len(df):
+            col = spec.get("key") if spec.get("key") in df.columns else df.columns[0]
+            seen = dict(conn.execute("select item, first_seen from issue_items where key = ?", (key,)).fetchall())
+            last = conn.execute("select max(date) from issue_snapshots where key = ?", (key,)).fetchone()[0]
+            df = df.copy()
+            df.insert(0, "first_seen", df[col].astype(str).map(seen))
+            df.insert(0, "new", df["first_seen"].eq(last) & (len(set(seen.values())) > 1))
+            df = df.sort_values("first_seen", na_position="last").reset_index(drop=True)
+        return df
     if db.table_exists(conn, "findings"):
         f = db.read(conn, "select evidence_json from findings where id like ? order by is_current desc, id desc limit 1",
                     (key + "%",))
@@ -349,8 +412,9 @@ def _mark_actioned(conn, key: str, by: str, what: str, reminder_on: str | None, 
     """Move an issue to Actioned, remember its size at that moment (to spot it getting worse) and the reminder."""
     from ..actions import decide
     items = conn.execute("select items from issue_snapshots where key = ? order by date desc limit 1", (key,)).fetchone()
+    from ..metrics.common import as_of
     _state_set(conn, key, status="actioned", actioned_at=_now(), actioned_items=items[0] if items else None,
-               last_action=what, reminder_on=reminder_on, updated_by=by, note=None)
+               actioned_on=as_of(conn), last_action=what, reminder_on=reminder_on, updated_by=by, note=None)
     recs = db.read(conn, "select id, finding_id, status from recommendations where status = 'proposed'")
     for _, r in recs[recs["finding_id"].map(issue_key_of) == key].iterrows():
         decide(conn, int(r["id"]), True, f"actioned: {what}", by=by)          # books the expected result (ledger)
@@ -492,18 +556,33 @@ def refresh(conn, client, agents, data_date: str | None = None) -> dict:
         key = r["key"]
         rows = data_rows(conn, client, key) if (key.startswith("wl:") or key.split(":")[0] in TYPE_WORKLIST) else None
         items = float(len(rows)) if rows is not None else None
+        if rows is not None:                                          # track each item: when first seen, last seen
+            from .registry import WORKLISTS
+            wl = _wl_of(key)
+            wl_key = WORKLISTS.get(wl).get("key") if wl and wl in WORKLISTS.names() else None
+            for item in _item_ids(rows, wl_key):
+                conn.execute("""insert into issue_items values (?,?,?,?) on conflict(key, item)
+                                do update set last_seen = excluded.last_seen""", (key, item, day, day))
         here = (key in current) if r["source"] == "finding" else bool(items)
         conn.execute("insert or replace into issue_snapshots values (?,?,?,?,?)",
                      (key, day, int(here), items, r["impact_inr"]))
         out["snapshots"] += 1
         if r["status"] in ("open", "actioned") and not here and r["source"] == "finding":
-            _state_set(conn, key, status="closed", note=f"No longer detected on {day}", reminder_on=None,
-                       updated_by="system")
-            _event(conn, key, "system", "closed", f"no longer detected on {day}")
+            why = (f"Back in stock by {day}" if key.startswith("stockout:") else f"No longer detected on {day}")
+            _state_set(conn, key, status="closed", note=why, reminder_on=None, updated_by="system")
+            _event(conn, key, "system", "closed", why)
             out["auto_closed"] += 1
-        elif r["status"] == "actioned" and here and items and r["actioned_items"] and items >= WORSE * r["actioned_items"]:
-            reopen(conn, key, "system", f"got worse: {r['actioned_items']:.0f} when actioned, {items:.0f} on {day}")
-            out["reopened"] += 1
+        elif r["status"] == "actioned" and here and items:
+            ch = item_changes(conn, key)
+            base = r["actioned_items"] or 0
+            new = ch.get("new_since_action", 0)
+            if new and new >= max(NEW_ITEMS_REOPEN[0], NEW_ITEMS_REOPEN[1] * base):
+                reopen(conn, key, "system", f"{new} new since it was actioned on {ch['actioned_on']}; "
+                                            f"{ch.get('still_from_before', 0)} of the earlier ones still there")
+                out["reopened"] += 1
+            elif base and items >= WORSE * base:
+                reopen(conn, key, "system", f"got worse: {base:.0f} when actioned, {items:.0f} on {day}")
+                out["reopened"] += 1
         elif r["status"] == "closed" and here:
             st = conn.execute("select updated_at, updated_by from issue_state where key = ?", (key,)).fetchone()
             if st and st[1] != "system" and st[0] and \
