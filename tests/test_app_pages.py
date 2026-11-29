@@ -134,3 +134,22 @@ def test_edit_tiles_swaps_one_number_for_another(world, tmp_path):
     assert not out[0]["res"].startswith("error"), out[0]["res"]
     tiles = home.get_tiles(db.connect(db_path), "demo (open link)")
     assert "aged_stock_value" in tiles and "net_revenue_28d" not in tiles and len(tiles) == 6
+
+
+def test_closed_issue_offers_only_reopen_or_reminder(world, tmp_path):
+    """After closing, the page shows the issue as closed with Reopen and Remind me only (no second Close)."""
+    from retail_intel import db
+    from retail_intel.platform import issues
+    db_path = tmp_path / "closed.db"
+    shutil.copy(world["db_path"], db_path)
+    run_cases(db_path, [dict(state={"_test_page": "Issues"}, press=["sb_run"])])          # raise the routine's issues
+    conn = db.connect(db_path)
+    issues.close(conn, "wl:aged_stock_markdowns", "done in Shopify", "asha@brand.in")
+    conn.close()
+    out = run_cases(db_path, [dict(state={"_test_page": "Issues", "issue": "wl:aged_stock_markdowns"}),
+                              dict(state={"_test_page": "Issues", "issue": "dispatched_not_billed:all",
+                                          "iss_act_dispatched_not_billed:all": "Close"})])
+    closed, open_ = out[0], out[1]
+    assert closed["res"] == "ran" and "Reopen" in closed["buttons"] and "Close issue" not in closed["buttons"]
+    assert "This issue is closed" in closed["md"]
+    assert open_["res"] == "ran" and "Close issue" in open_["buttons"]

@@ -428,8 +428,8 @@ def remind(conn, key: str, on: str | None, by: str, note: str = "") -> None:
     """Set (or with on=None remove) the check-back reminder. Setting one on an open issue moves it to Actioned."""
     ensure(conn)
     st = conn.execute("select status from issue_state where key = ?", (key,)).fetchone()
-    if on and (st is None or st[0] != "actioned"):
-        _mark_actioned(conn, key, by, "reminder set", on)
+    if on and (st is None or st[0] != "actioned"):              # from open or closed: becomes actioned with a reminder
+        _mark_actioned(conn, key, by, "reminder set" if not st or st[0] != "closed" else "reopened with a reminder", on)
     else:
         _state_set(conn, key, reminder_on=on, updated_by=by)
     _event(conn, key, by, "reminder set" if on else "reminder removed", (f"check back on {on}" if on else "") +
@@ -442,6 +442,9 @@ def close(conn, key: str, note: str, by: str) -> None:
     from ..actions import mark_done
     if not (note or "").strip():
         raise ValueError("add a short note: what happened")
+    st = conn.execute("select status from issue_state where key = ?", (key,)).fetchone()
+    if st and st[0] == "closed":
+        raise ValueError("this issue is already closed")
     _mark_actioned(conn, key, by, "closed", None)
     _state_set(conn, key, status="closed", note=note.strip(), reminder_on=None, updated_by=by)
     recs = db.read(conn, "select id, finding_id from recommendations where status = 'approved'")
@@ -528,6 +531,8 @@ def actions_taken(conn, agents, days: int = 7) -> dict:
     cut = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
     ev = db.read(conn, "select * from issue_events where ts >= ? order by ts desc", (cut,))
     ev = ev[ev["event"].isin(ACTION_EVENTS) & (ev["actor"] != "system")]
+    if len(ev):                                    # the same action repeated within a minute counts once
+        ev = ev.assign(_m=ev["ts"].str[:16]).drop_duplicates(["key", "event", "actor", "note", "_m"]).drop(columns="_m")
     df = list_issues(conn, agents).set_index("key")
     led = ledger.review(conn)
     recs = db.read(conn, "select id, finding_id from recommendations")

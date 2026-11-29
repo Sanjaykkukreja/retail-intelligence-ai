@@ -329,3 +329,25 @@ def test_daily_job_writes_the_briefing(world, tmp_path):
     path = run_daily(world["src"], tmp_path / "d.db", tmp_path / "briefings", overrides_path=None)
     text = path.read_text()
     assert path.name == f"briefing_{world['truth']['as_of']}.md" and "Decisions waiting for you" in text
+
+
+def test_saved_conversation_is_cleaned_before_it_goes_to_claude():
+    """A run that failed half-way can leave an empty answer or two questions in a row; Claude would reject both."""
+    from retail_intel.agent.models import _clean_history
+    h = [dict(role="assistant", content="orphan"), dict(role="user", content="q1"), dict(role="assistant", content=""),
+         dict(role="user", content="q2"), dict(role="assistant", content="a2"), dict(role="tool", content="x")]
+    out = _clean_history(h)
+    assert [m["role"] for m in out] == ["user", "assistant"]
+    assert out[0]["content"] == "q1\n\nq2" and out[1]["content"] == "a2"
+
+
+def test_ai_errors_are_explained_in_plain_words():
+    from retail_intel.agent.models import explain_ai_error
+
+    class E(Exception):
+        def __init__(self, msg, status):
+            super().__init__(msg); self.message, self.status_code = msg, status
+    assert "out of credit" in explain_ai_error(E("Your credit balance is too low to access the Anthropic API.", 400))
+    assert "key was refused" in explain_ai_error(E("invalid x-api-key", 401))
+    assert "busy" in explain_ai_error(E("Overloaded", 529))
+    assert "turned the request down" in explain_ai_error(E("messages: text content blocks must be non-empty", 400))

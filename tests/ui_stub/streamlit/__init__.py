@@ -47,7 +47,8 @@ class Stub:
             if k == "switch_page":
                 raise _Switch(a[0])
             if k == "segmented_control":
-                return kw.get("default")
+                LOG.append(("OPTIONS", (list(a[1]) if len(a) > 1 else list(kw.get("options", [])),)))
+                return session_state.get(kw.get("key"), kw.get("default")) if kw.get("key") else kw.get("default")
             if k == "number_input":
                 return kw.get("value", 0)
             if k == "toggle":

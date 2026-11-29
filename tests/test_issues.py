@@ -161,3 +161,15 @@ def test_actions_taken_summary(env):
     assert row["actions"][0][2] == "Sent to a person" and row["actions"][0][1] == "asha@brand.in"
     assert row["review_on"] and row["expected_text"]                   # expected effect booked at the action
     assert sm["by_type"] == {"Sent to a person": 1, "Closed": 1}
+
+
+def test_closing_twice_is_refused_and_a_reminder_brings_a_closed_issue_back(env):
+    conn, _, agents = env
+    issues.close(conn, "wl:aged_stock_markdowns", "done in Shopify", "asha@brand.in")
+    with pytest.raises(ValueError):
+        issues.close(conn, "wl:aged_stock_markdowns", "again", "asha@brand.in")
+    closes = conn.execute("select count(*) from issue_events where key='wl:aged_stock_markdowns' and event='closed'").fetchone()[0]
+    assert closes == 1
+    issues.remind(conn, "wl:aged_stock_markdowns", "2099-01-01", "asha@brand.in")
+    r = _row(conn, agents, "wl:aged_stock_markdowns")
+    assert r["status"] == "actioned" and r["reminder_on"] == "2099-01-01"

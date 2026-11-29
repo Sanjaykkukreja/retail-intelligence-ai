@@ -514,7 +514,13 @@ def page_ask():
                 st.markdown(q)
             with st.chat_message("assistant", avatar=":material/insights:"):
                 with st.spinner("Checking the data..."):
-                    r = Agent.from_env(S.db_path, template=t).ask(q, st.session_state.session_id)
+                    try:
+                        r = Agent.from_env(S.db_path, template=t).ask(q, st.session_state.session_id)
+                    except Exception as e:                    # never crash the page on a failed AI call
+                        from retail_intel.agent.models import explain_ai_error
+                        st.session_state.chat.pop()           # the question was not answered: do not keep it
+                        st.error(explain_ai_error(e))
+                        return
                 st.session_state.session_id = r.session_id
                 S.persist()
                 st.markdown(r.answer)
@@ -678,10 +684,23 @@ def _ask_agent_on_issue(key: str, head: dict, agent_id: str, question: str):
                  and pd.notna(head.get("latest_items")) else "") + "). "
               + (question.strip() or "Look into it again: what is causing it, has it changed, and what should we do now?"))
     with st.spinner(f"The {t.name} is looking into it..."):
-        r = Agent.from_env(S.db_path, template=t).ask(prompt)
+        try:
+            r = Agent.from_env(S.db_path, template=t).ask(prompt)
+        except Exception as e:
+            from retail_intel.agent.models import explain_ai_error
+            st.session_state["_iss_note_err"] = explain_ai_error(e)
+            return False
     from retail_intel.platform import issues
     issues.record_agent_reply(S.conn, key, agent_id, question.strip() or "Look into it again", r.answer, who(), S.agents)
     S.persist()
+    return True
+
+
+def _action_done(key: str, msg: str):
+    """After an action: say what happened, close the action form, show the issue in its new state."""
+    st.session_state["_iss_note"] = msg
+    st.session_state["_iss_reset"] = key
+    st.rerun()
 
 
 def issue_detail(key: str):
@@ -733,11 +752,18 @@ def issue_detail(key: str):
             if st.button("Save answer", key=f"iss_qb_{key}", disabled=not allowed("answer")) and ans.strip():
                 answer_question(S.conn, q["finding_id"], ans.strip()); S.persist(); st.rerun()
 
-    # the four actions
+    # the actions: what is offered depends on where the issue is
+    if st.session_state.pop("_iss_reset", None) == key:          # an action just finished: close the action form
+        for k in [k for k in st.session_state if k.startswith(("iss_act_", "iss_cn_", "iss_rmn_", "iss_aq_", "iss_msg_"))]:
+            st.session_state.pop(k, None)
+    menu = (["Remind me"] if i["status"] == "closed" else
+            ["Ask the agent", "Send to a person", "Remind me", "Close"])
     with st.container(border=True):
-        st.markdown("**Take action**")
-        choice = st.segmented_control("Action", ["Ask the agent", "Send to a person", "Remind me", "Close"],
-                                      key=f"iss_act_{key}", label_visibility="collapsed") or ""
+        st.markdown("**Take action**" if i["status"] != "closed" else
+                    "**This issue is closed.** Reopen it, or set a reminder to look at it again.")
+        if st.session_state.get("_iss_note"):
+            st.success(st.session_state.pop("_iss_note"))
+        choice = st.segmented_control("Action", menu, key=f"iss_act_{key}", label_visibility="collapsed") or ""
         if choice == "Ask the agent":
             agents = [a.id for a in S.agents]
             who_ag = st.selectbox("Which agent", agents, index=agents.index(i["owner"]) if i["owner"] in agents else 0,
@@ -747,7 +773,10 @@ def issue_detail(key: str):
             qtext = st.text_area("What should it look into?", key=f"iss_aq_{key}",
                                  placeholder="e.g. which of these orders are COD, and are they all from one warehouse?")
             if st.button("Ask", type="primary", key=f"iss_ask_{key}", disabled=not allowed("ask")):
-                _ask_agent_on_issue(key, i, who_ag, qtext); st.rerun()
+                if _ask_agent_on_issue(key, i, who_ag, qtext):
+                    _action_done(key, "The agent replied: see below.")
+            if st.session_state.get("_iss_note_err"):
+                st.error(st.session_state.pop("_iss_note_err"))
             st.caption("The reply is kept on this issue. The issue stays open until someone acts.")
         elif choice == "Send to a person":
             d = directory.table(S.client)
@@ -771,31 +800,33 @@ def issue_detail(key: str):
                     out = issues.send_to_person(S.conn, S.client, key, to_email, to_name, msg, who(), S.agents,
                                                 attach=attach, reminder_on=str(rem))
                     S.persist()
-                    st.session_state["_iss_note"] = f"Sent ({out['delivery']}). The issue moved to Actioned."
-                    st.rerun()
+                    _action_done(key, f"Sent ({out['delivery']}). The issue moved to Actioned.")
                 except ValueError as e:
                     st.error(str(e))
         elif choice == "Remind me":
             rem = st.date_input("Remind me on", value=pd.Timestamp(issues.default_reminder(key)).date(), key=f"iss_rm_{key}")
             note = st.text_input("Note (optional)", key=f"iss_rmn_{key}")
             if st.button("Set reminder", type="primary", key=f"iss_rms_{key}", disabled=not allowed("forward")):
-                issues.remind(S.conn, key, str(rem), who(), note); S.persist(); st.rerun()
-            st.caption("The issue moves to Actioned and comes back as 'Reminder due' on that date.")
+                issues.remind(S.conn, key, str(rem), who(), note); S.persist()
+                _action_done(key, f"Reminder set for {_when(rem)}. The issue is in Actioned.")
+            st.caption("The issue moves to Actioned and comes back as 'Reminder due' on that date."
+                       if i["status"] != "closed" else "The issue is reopened as Actioned with this reminder.")
         elif choice == "Close":
             note = st.text_input("What happened?", key=f"iss_cn_{key}", placeholder="e.g. warehouse dispatched them on Friday")
             if st.button("Close issue", type="primary", key=f"iss_cl_{key}", disabled=not allowed("forward")):
                 try:
-                    issues.close(S.conn, key, note, who()); S.persist(); st.rerun()
+                    issues.close(S.conn, key, note, who()); S.persist()
+                    _action_done(key, "Closed. You can reopen it or set a reminder here.")
                 except ValueError as e:
                     st.error(str(e))
             st.caption("If the agents still detect it a week later, it reopens.")
-        if st.session_state.get("_iss_note"):
-            st.success(st.session_state.pop("_iss_note"))
         if i["status"] == "actioned" and i["reminder_on"]:
             if st.button("Remove reminder", key=f"iss_rr_{key}", disabled=not allowed("forward")):
                 issues.remind(S.conn, key, None, who()); S.persist(); st.rerun()
-        if i["status"] != "open" and st.button("Reopen", key=f"iss_ro_{key}", disabled=not allowed("forward")):
-            issues.reopen(S.conn, key, who(), "reopened by hand"); S.persist(); st.rerun()
+        if i["status"] != "open" and st.button("Reopen", key=f"iss_ro_{key}", disabled=not allowed("forward"),
+                                               type="primary" if i["status"] == "closed" else "secondary"):
+            issues.reopen(S.conn, key, who(), "reopened by hand"); S.persist()
+            _action_done(key, "Reopened: the issue is back in Open.")
 
     # what the agent prepared
     prep = g["prepared"]

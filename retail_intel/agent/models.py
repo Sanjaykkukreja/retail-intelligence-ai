@@ -155,11 +155,50 @@ class AnthropicClient(ModelClient):
         return _AnthropicConversation(self, system, history, user_text)
 
 
+def _clean_history(history: list[dict]) -> list[dict]:
+    """Earlier turns as Claude accepts them: text only, no empty messages, roles alternating, starting with the user.
+    (A run that failed half-way can leave an empty answer or two questions in a row in the saved conversation.)"""
+    out: list[dict] = []
+    for h in history or []:
+        role, content = h.get("role"), h.get("content")
+        if role not in ("user", "assistant") or not isinstance(content, str) or not content.strip():
+            continue
+        if out and out[-1]["role"] == role:
+            out[-1] = {"role": role, "content": out[-1]["content"] + "\n\n" + content}
+        else:
+            out.append({"role": role, "content": content})
+    while out and out[0]["role"] != "user":
+        out.pop(0)
+    return out
+
+
+def explain_ai_error(e: Exception) -> str:
+    """Plain words for a failed call to Claude (never includes the key)."""
+    status = getattr(e, "status_code", None)
+    msg = str(getattr(e, "message", "") or e)
+    low = msg.lower()
+    if "credit balance" in low or "billing" in low:
+        return ("The Anthropic account has run out of credit. Add credit at console.anthropic.com, Settings, Billing; "
+                "answers work again straight away.")
+    if status == 401 or "api key" in low or "authentication" in low:
+        return "The Claude API key was refused. Check ANTHROPIC_API_KEY in the app's Secrets (it may have been rotated)."
+    if status == 429 or "rate limit" in low:
+        return "Too many questions at once for the Anthropic account's limit. Wait a minute and ask again."
+    if status in (500, 502, 503, 529) or "overloaded" in low:
+        return "Claude's service is busy right now. Ask again in a minute."
+    if "too long" in low or "maximum context" in low or "prompt is too long" in low:
+        return "This conversation has grown too long. Start a new conversation and ask again."
+    return f"Claude turned the request down ({type(e).__name__}{f' {status}' if status else ''}: {msg[:200]})."
+
+
 class _AnthropicConversation(Conversation):
     def __init__(self, owner: AnthropicClient, system: str, history: list[dict], user_text: str):
         self.o, self.system = owner, system
-        self.messages: list = [{"role": h["role"], "content": h["content"]} for h in history]
-        self.messages.append({"role": "user", "content": user_text})
+        self.messages: list = _clean_history(history)
+        if self.messages and self.messages[-1]["role"] == "user":       # a question that never got an answer
+            self.messages[-1] = {"role": "user", "content": self.messages[-1]["content"] + "\n\n" + user_text}
+        else:
+            self.messages.append({"role": "user", "content": user_text})
 
     def _request(self, tools: list[dict]) -> dict:
         system_block = {"type": "text", "text": self.system}
