@@ -26,12 +26,13 @@ Consulting-first AI analyst for beauty D2C brands, built entirely on Claude. Pil
 | How to add an agent, tool, KPI or connector | `docs/06_platform_modules.md` |
 | Actions and assistant design | `docs/07_actions_and_assistant.md` |
 | Question library (what each role asks) | `docs/08_question_library.md` |
+| Margin control and business review | `docs/10_margin_and_business_review.md` |
 
 Older copies in the Drive folder (`retail-intelligence-ai.zip`, `03_agent_design.md` at the top level) are from 24 Nov and are superseded.
 
 ## How a build session starts
 1. Open the chat inside this project, with the SMB Automation folder connected in the Claude desktop app. Claude reads the code from the folder directly; no zip upload needed. Without the folder, attach the latest zip.
-2. Claude runs the tests (92 today) and confirms the state before changing anything.
+2. Claude runs the tests (95 today) and confirms the state before changing anything.
 3. One goal per session; close with all tests passing and one CHANGELOG row.
 
 ## Locked rules (full list in the guide)
