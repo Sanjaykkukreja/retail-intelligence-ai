@@ -132,6 +132,12 @@ def propose(conn, client, agent: str, action: str, payload: dict, title: str = "
                        (key, _now(), agent, action, title or d.subject, d.to_key, d.to_name, d.to_email, d.subject, d.body,
                         d.attachment_name, d.attachment_csv, d.items, json.dumps(payload, default=str), case_id))
     aid = cur.lastrowid
+    try:                                                         # file it under its issue (one thread per problem)
+        from .issues import ensure as ensure_issues, link_key
+        ensure_issues(conn)
+        conn.execute("update actions set issue_key = ? where id = ?", (link_key(conn, action, payload, case_id=case_id), aid))
+    except Exception:
+        pass
     _event(conn, aid, "proposed", agent, title or d.subject)
     conn.commit()
     if autonomy >= RISK_AUTONOMY.get(at.risk, 9):              # L4 and low risk: no human step needed

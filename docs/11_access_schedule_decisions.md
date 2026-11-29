@@ -121,3 +121,15 @@ Without an email account, approved emails go to the outbox (Decisions, Sent). To
 4. The demo directory uses made-up `.example` addresses, so `DEMO_EMAIL_TO` sends every demo email to you instead,
    marked "[DEMO for ...]". Remove it when a real client's directory has real addresses.
 5. Test: approve any action, then open Decisions, Sent. It should say "emailed (demo redirect)", and the email arrives.
+
+## 5. Issues, decisions, actions
+
+- **Issue**: what is wrong, sized in rupees, owned by one role. Comes from the checks (a finding) or from an agent's
+  routine (for example "Purchase orders past the vendor's promised date").
+- **Decision**: your call on the issue: approve or reject the proposed fix, forward it to another role (it lands in
+  that agent's inbox with your note), dismiss it, or mark it resolved. Every decision records who made it.
+- **Action**: what goes out after you approve: an email, a PO file, a vendor note, a markdown. Actions sit inside
+  their issue.
+
+Status: waiting for you → in progress → resolved or dismissed. The Issues page lists them by status and role; tap one
+to see everything about it. Role pages list their own issues; the Chief of staff sees all of them.

@@ -30,6 +30,7 @@ PERMISSIONS = {
     "ask": "Ask agents questions (uses AI credit)",
     "answer": "Answer the agents' questions about the business",
     "run_routines": "Run the agent routines now",
+    "forward": "Forward an issue to another role, dismiss or close it",
     "approve": "Approve or reject recommendations and actions (emails, POs, markdowns)",
     "edit_rules": "Change business rules, sign off definitions",
     "edit_schedule": "Change when the agents run",
@@ -38,8 +39,8 @@ PERMISSIONS = {
 }
 ROLES = {
     "viewer": ["view"],
-    "manager": ["view", "ask", "answer", "run_routines"],
-    "approver": ["view", "ask", "answer", "run_routines", "approve", "see_costs"],
+    "manager": ["view", "ask", "answer", "run_routines", "forward"],
+    "approver": ["view", "ask", "answer", "run_routines", "forward", "approve", "see_costs"],
     "admin": list(PERMISSIONS),
 }
 ROLE_HELP = {

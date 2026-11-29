@@ -59,6 +59,13 @@ def hand_over(conn, from_agent: str, to_agent: str, title: str, summary: str, re
                        (key, _now(), _now(), from_agent, to_agent, title, summary, requested,
                         json.dumps(rows, default=str), n, worklist, priority))
     cid = cur.lastrowid
+    try:                                                         # file it under its issue (one thread per problem)
+        from .issues import ensure as ensure_issues, link_key
+        ensure_issues(conn)
+        conn.execute("update cases set issue_key = ? where id = ?",
+                     (link_key(conn, worklist=worklist, items_json=json.dumps(rows, default=str)), cid))
+    except Exception:
+        pass
     conn.commit()
     add_event(conn, cid, from_agent, "handed over", f"to {to_agent}: {requested}")
     return dict(id=cid, status="open", existing=False)

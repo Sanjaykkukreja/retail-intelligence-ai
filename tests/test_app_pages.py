@@ -32,7 +32,8 @@ for case in json.loads(sys.argv[2]):
     out.append(dict(res=res, ran=ran, state={k: v for k, v in st.session_state.items() if k in ("ask_agent", "dash_agent")},
                     chat=len(st.session_state.get("chat", []) or []), metrics=[x[1][0] for x in st.LOG if x[0] == "METRIC"],
                     expanders=[str(x[1][0]) for x in st.LOG if x[0] == "expander" and x[1]],
-                    md=" ".join(str(x[1][0]) for x in st.LOG if x[0] == "markdown" and x[1])))
+                    md=" ".join(str(x[1][0]) for x in st.LOG if x[0] == "markdown" and x[1]),
+                    buttons=[str(x[1][0]) for x in st.LOG if x[0] == "button" and x[1]]))
 print("RESULT" + json.dumps(out))
 '''
 
@@ -50,7 +51,7 @@ def run_cases(db_path, cases, **extra_env):
 def test_every_page_runs_and_buttons_land_right(world, tmp_path):
     db_path = tmp_path / "app.db"
     shutil.copy(world["db_path"], db_path)
-    pages = ["Today", "Ask an agent", "Role dashboards", "Decisions", "Trends and stock", "Agents and data",
+    pages = ["Today", "Ask an agent", "Role dashboards", "Issues", "Trends and stock", "Agents and data",
              "Usage and history"]
     cases = [dict(state={"_test_page": p}) for p in pages]
     cases += [dict(state={"_test_page": "Role dashboards", "dash_agent": a})
@@ -60,9 +61,12 @@ def test_every_page_runs_and_buttons_land_right(world, tmp_path):
               dict(state={"_test_page": "Ask an agent", "ask_agent": "revenue_assurance"},
                    press=["sq_revenue_assurance_Are any paid orders stuck?"]),
               dict(state={"_test_page": "Today"}, press=["ct_run"]),          # run the agent routines
-              dict(state={"_test_page": "Decisions"}),                             # approvals now listed
-              dict(state={"_test_page": "Role dashboards", "dash_agent": "customer_care"}),   # inbox shows hand-over
-              dict(state={"_test_page": "Today"}, press=["fu_Are we growing versus last year?"])]  # story follow-up
+              dict(state={"_test_page": "Issues"}),                                # issues listed, one per problem
+              dict(state={"_test_page": "Role dashboards", "dash_agent": "customer_care"}),   # its issues
+              dict(state={"_test_page": "Today"}, press=["fu_Are we growing versus last year?"]),  # story follow-up
+              dict(state={"_test_page": "Issues", "issue": "wl:overdue_pos"}),     # one issue, its actions inside
+              dict(state={"_test_page": "Today"}, press=["tile_go_mtd_margin_pct"]),   # margin tile -> margin desk
+              dict(state={"_test_page": "Today"}, press=["tile_go_rupees_at_stake"])]  # decisions tile -> issues
     out = run_cases(db_path, cases)
     for case, o in zip(cases, out):
         assert not o["res"].startswith("error"), (case, o["res"])
@@ -77,9 +81,12 @@ def test_every_page_runs_and_buttons_land_right(world, tmp_path):
     assert "ri-map" in today                                                                # where growth comes from
     fu = out[n + 6]
     assert fu["res"] == "jumped" and fu["state"]["ask_agent"] == "chief_of_staff"
-    decisions, care = out[n + 4], out[n + 5]
-    assert sum(":orange[Waiting]" in e for e in decisions["expanders"]) >= 5           # actions waiting for approval
-    assert any("Replenishment planner → Customer care lead" in e for e in care["expanders"])   # the hand-over arrived
+    decisions, care, detail, margin_tile, dec_tile = out[n + 4], out[n + 5], out[n + 7], out[n + 8], out[n + 9]
+    assert "Waiting for you" in decisions["md"] and any("Purchase orders past" in b for b in decisions["buttons"])
+    assert sum(":orange[Waiting]" in e for e in detail["expanders"]) >= 5            # vendor notes inside the issue
+    assert "Forward" in detail["buttons"] and "Dismiss" in detail["buttons"]
+    assert margin_tile["res"] == "jumped" and margin_tile["state"]["dash_agent"] == "margin_control"
+    assert dec_tile["res"] == "jumped"
 
 
 def test_a_password_keeps_strangers_out(world, tmp_path):

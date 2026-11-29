@@ -152,7 +152,7 @@ PAGES = {
                              url_path="control-tower", default=True),
     "Ask an agent": st.Page(views.page_ask, title="Ask an agent", icon=":material/forum:", url_path="ask"),
     "Role dashboards": st.Page(views.page_roles, title="Role dashboards", icon=":material/groups:", url_path="roles"),
-    "Decisions": st.Page(views.page_decisions, title="Decisions", icon=":material/task_alt:", url_path="decisions"),
+    "Decisions": st.Page(views.page_decisions, title="Issues", icon=":material/task_alt:", url_path="decisions"),
     "Trends and stock": st.Page(views.page_trends, title="Trends and stock", icon=":material/monitoring:", url_path="trends"),
     "Agents and data": st.Page(views.page_setup, title="Agents and data", icon=":material/tune:", url_path="setup"),
     "Usage and history": st.Page(views.page_usage, title="Usage and history", icon=":material/history:", url_path="usage"),

@@ -62,6 +62,19 @@ def tile_owner(name: str, agents) -> str:
     return ""
 
 
+ISSUE_TILES = {"open_decisions", "rupees_at_stake", "high_findings"}
+
+
+def tile_target(name: str, agents) -> tuple[str, dict]:
+    """Where a tile opens: the waiting issues, or the dashboard of the role that owns the number."""
+    if name in ISSUE_TILES:
+        return "Decisions", {"iss_view": "Waiting for you"}
+    specialist = next((t.id for t in agents if t.north_star == name and "*" not in t.finding_types), None) or \
+        next((t.id for t in agents if name in t.kpis and "*" not in t.finding_types), None)
+    owner = specialist or next((t.id for t in agents if name in t.kpis or t.north_star == name), None)
+    return "Role dashboards", {"dash_agent": owner or (agents[0].id if agents else "")}
+
+
 def tiles(conn, agents, user: str = "") -> list[dict]:
     """Each tile: label, value text, a one-line 'so what' note and its tone (good / bad / '')."""
     from ..metrics.common import context
@@ -77,7 +90,9 @@ def tiles(conn, agents, user: str = "") -> list[dict]:
             note = ("festive and sale days left out" if "lfl" in k["name"] else "same dates last year")
             tone = "good" if float(v) > 0 else "bad"
             k["text"] = f"{float(v):+.1f}%"
-        out.append(dict(name=k["name"], label=k["label"], text=k["text"], note=note, tone=tone, error=k["error"]))
+        page, state = tile_target(k["name"], agents)
+        out.append(dict(name=k["name"], label=k["label"], text=k["text"], note=note, tone=tone, error=k["error"],
+                        page=page, state=state))
     return out
 
 
@@ -150,10 +165,13 @@ def story(conn, client, agents, review: dict | None = None) -> dict:
             seg += [("; " if growing else "", ""), (f"{' and '.join(declining)} {'is' if len(declining) == 1 else 'are'} shrinking", "bad")]
             follow.append((f"Why is {declining[0]} declining and how healthy is it?", "chief_of_staff"))
         seg += [(". ", "")]
-    waiting = needs_you(conn, agents, n=0)
+    from . import issues
+    _all = issues.list_issues(conn, agents)
+    waiting = list(_all[_all["status"] == "waiting for you"]["key"]) if len(_all) else []
     team = _safe(lambda: cases.history(conn, limit=200), pd.DataFrame())
     if waiting:
-        seg += [(f"{len(waiting)} decision{'s' if len(waiting) != 1 else ''}", "accent"), (" need you", "")]
+        seg += [(f"{len(waiting)} issue{'s' if len(waiting) != 1 else ''}", "accent"),
+                (" need your decision" if len(waiting) != 1 else " needs your decision", "")]
         seg += [(f"; the team logged {len(team)} hand-over steps." if len(team) else ".", "")]
     else:
         seg += [("Nothing is waiting for you.", "good")]

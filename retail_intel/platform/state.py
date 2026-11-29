@@ -40,6 +40,8 @@ STATE_TABLES = {
     "decisions_ledger": "replace",
     "routine_runs": "append",
     "members": "replace",
+    "issue_state": "replace",
+    "issue_events": "append",
 }
 
 SCHEMA = """create table if not exists ria_state (
@@ -183,6 +185,8 @@ def _ensure_local_tables(conn) -> None:
     scheduler.ensure(conn)
     from . import access
     access.ensure(conn)
+    from . import issues
+    issues.ensure(conn)
     ensure_recs(conn)
     ensure_messages(conn)
     action_engine.ensure(conn)
