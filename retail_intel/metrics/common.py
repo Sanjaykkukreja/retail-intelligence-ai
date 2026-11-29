@@ -19,6 +19,29 @@ def context(conn) -> dict[str, float]:
     return out
 
 
+_MEMO: dict = {}
+
+
+def data_memo(conn, key: tuple, fn):
+    """Remember a slow result until the data or the business rules change (a new pipeline run, a rule edit).
+    For results several screens need on the same page (order-to-cash gaps, stockout runs, all website orders)."""
+    try:
+        path = conn.execute("pragma database_list").fetchone()[2]
+        run = conn.execute("select max(run_at) from pipeline_runs").fetchone()[0] if db.table_exists(conn, "pipeline_runs") else None
+        rules = tuple(sorted(context(conn).items()))
+    except Exception:
+        return fn()
+    if not path:                                  # in-memory database: nothing stable to key on
+        return fn()
+    k = (path, run, rules) + tuple(key)
+    if k not in _MEMO:
+        if len(_MEMO) > 64:
+            _MEMO.clear()
+        _MEMO[k] = fn()
+    v = _MEMO[k]
+    return v.copy() if hasattr(v, "copy") else v
+
+
 def as_of(conn) -> str:
     return conn.execute("select max(date) from fact_inventory_daily").fetchone()[0]
 

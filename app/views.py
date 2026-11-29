@@ -963,82 +963,156 @@ def page_trends():
 
 
 # ------------------------------------------------------------------------------------------------ Business
-def _periods(today: str) -> dict:
-    t = pd.Timestamp(today)
-    m0 = t.replace(day=1)
-    lm_end = m0 - pd.Timedelta(days=1)
-    f = lambda d: d.date().isoformat()
-    return {"Last full month": (f(lm_end.replace(day=1)), f(lm_end)), "Month to date": (f(m0), today),
-            "Last 3 full months": (f((m0 - pd.DateOffset(months=3))), f(lm_end)),
-            "Last 12 months": (shift(today, -364), today)}
+@st.cache_data(show_spinner="Working out the KPIs...", max_entries=32)
+def _scorecard(db_path: str, version: str, today: str, period: str, rows: tuple) -> pd.DataFrame:
+    """The KPI table for one period, kept until the data changes (version) or the person changes their list."""
+    from retail_intel.metrics import scorecard as sc
+    from retail_intel.platform.catalog import load_client
+    c = db.connect(db_path)
+    try:
+        return sc.compute(c, today, period, list(rows), load_client())
+    finally:
+        c.close()
+
+
+def _data_version() -> str:
+    try:
+        return str(S.conn.execute("select max(run_at) from pipeline_runs").fetchone()[0])
+    except Exception:
+        return "0"
+
+
+def _scorecard_editor(choice: dict):
+    """One tick list of every KPI by group: show it in the table, and/or pin it as a tile on top (six at most)."""
+    from retail_intel.metrics import scorecard as sc
+    cat = sc.catalogue()
+    with st.popover("Add or remove KPIs", icon=":material/tune:"):
+        st.caption(f"Tick **Show** to keep a KPI in the table, **Tile** to pin it on top (up to {sc.MAX_TILES}). "
+                   "Saved for you only.")
+        grid = pd.DataFrame([dict(group=m.group, kpi=m.label, show=m.name in choice["rows"], tile=m.name in choice["tiles"])
+                             for m in cat])
+        out = st.data_editor(grid, key="sc_editor", hide_index=True, disabled=["group", "kpi"], height=420,
+                             column_config={"group": st.column_config.TextColumn("Group", width="small"),
+                                            "kpi": st.column_config.TextColumn("KPI", width="medium"),
+                                            "show": st.column_config.CheckboxColumn("Show", width="small"),
+                                            "tile": st.column_config.CheckboxColumn("Tile", width="small")})
+        c1, c2 = st.columns(2)
+        if c1.button("Save", type="primary", key="sc_save"):
+            names = [m.name for m in cat]
+            rows = [n for n, on in zip(names, out["show"]) if on]
+            tiles = [n for n, on in zip(names, out["tile"]) if on]
+            keep = [n for n in choice["tiles"] if n in tiles] + [n for n in tiles if n not in choice["tiles"]]
+            try:
+                sc.set_choice(S.conn, rows, keep, who()); S.persist(); st.rerun()
+            except ValueError as e:
+                st.error(str(e))
+        if c2.button("Show all again", key="sc_reset"):
+            sc.set_choice(S.conn, None, user=who()); S.persist(); st.session_state.pop("sc_editor", None); st.rerun()
+
+
+def _scorecard_tables(df: pd.DataFrame):
+    """The KPIs in their groups: this period, the one before, the change (green when it moved the right way)."""
+    from retail_intel.metrics import scorecard as sc
+    colour = {"good": "color:#1F7A4D;font-weight:600", "bad": "color:#B42318;font-weight:600", "": ""}
+    for g in sc.GROUPS:
+        part = df[df["group"] == g]
+        if part.empty:
+            continue
+        st.markdown(f"**{g}**" + ("  \n<span style='color:#6B6A65;font-size:.85rem'>As things stand today, whatever "
+                                  "the period</span>" if g == "Right now" else ""), unsafe_allow_html=True)
+        show = part[["kpi", "this_period", "previous_period", "change", "tone"]].reset_index(drop=True)
+        tones = show.pop("tone")
+        sty = show.style.apply(lambda col: [colour[t] for t in tones] if col.name == "change" else [""] * len(col))
+        st.dataframe(sty, hide_index=True, height=35 * (len(show) + 1) + 3,
+                     column_config={"kpi": st.column_config.TextColumn("KPI", width="large"),
+                                    "this_period": "This period", "previous_period": "Previous period",
+                                    "change": "Change"})
 
 
 def page_business():
-    from retail_intel.metrics import customers as cu, pnl
-    page_header("Business", "Profit and loss from sales to EBITDA, what each channel leaves after fees and ads, and "
-                "how many customers come back.")
+    from retail_intel.metrics import customers as cu, pnl, scorecard as sc
+    st.markdown(HOME_CSS, unsafe_allow_html=True)
+    page_header("Business", "Every number that runs the business: pick a period, see it against the period before, "
+                "and open the detail below.")
+    pick = st.segmented_control("Period", sc.PERIODS, default="Last 28 days", key="biz_period") or "Last 28 days"
+    start, end, ps, pe = sc.periods(S.today)[pick]
+    choice = sc.get_choice(S.conn, who())
+    df = _scorecard(S.db_path, _data_version(), S.today, pick, tuple(dict.fromkeys(choice["rows"] + choice["tiles"])))
+    covered = (df["previous_period"] != "–").any() if len(df) else False
+    st.caption(f"{start} to {end}, compared with {ps} to {pe}." if covered else
+               f"{start} to {end}. The data does not reach back far enough to compare with the period before.")
+
+    # tiles: the person's pinned KPIs
+    from style import esc
+    by = df.set_index("name") if len(df) else pd.DataFrame()
+    tiles = []
+    for n in choice["tiles"]:
+        if n not in by.index:
+            continue
+        r = by.loc[n]
+        note = (f"{r['change']} vs previous" if r["change"] else ("now" if r["kind"] == "now" else ""))
+        tiles.append(dict(label=r["kpi"], text=r["this_period"], note=note, tone=r["tone"]))
+    if tiles:
+        st.markdown(_tiles_html(tiles), unsafe_allow_html=True)
+
+    # all KPIs
+    head_l, head_r = st.columns([3, 1.4])
+    head_l.markdown(f'<div class="ri-label">All KPIs ({len(df[df["name"].isin(choice["rows"])]) if len(df) else 0})</div>',
+                    unsafe_allow_html=True)
+    with head_r:
+        _scorecard_editor(choice)
+    rows = df[df["name"].isin(choice["rows"])] if len(df) else df
+    if rows.empty:
+        st.info("No KPIs chosen. Use Add or remove KPIs.")
+    else:
+        _scorecard_tables(rows)
+        hidden = len(sc.catalogue()) - len(choice["rows"])
+        st.caption("Percentages change in points (pts); amounts and counts in %. Customer and website numbers are the "
+                   "website's only." + (f" {hidden} KPIs hidden: Add or remove KPIs to bring them back." if hidden else ""))
+
+    # detail
+    st.markdown('<div class="ri-label">Detail</div>', unsafe_allow_html=True)
     tab_pl, tab_ch, tab_cu, tab_fn = st.tabs(["P&L", "Channels", "Customers", "Website funnel"])
-    per = _periods(S.today)
     with tab_pl:
-        c1, c2 = st.columns([3, 2])
-        pick = c1.segmented_control("Period", list(per), default="Last full month", key="pl_period") or "Last full month"
-        by = c2.segmented_control("Columns", ["Month", "Channel"], default="Channel", key="pl_by") or "Channel"
-        start, end = per[pick]
-        sm = pnl.summary(S.conn, start, end, S.client)
-        if not sm:
+        by_ = st.segmented_control("Columns", ["Channel", "Month"], default="Channel", key="pl_by") or "Channel"
+        stt = pnl.statement(S.conn, start, end, by_.lower(), S.client)
+        if stt.empty:
             st.info("No sales in this period.")
         else:
-            cols = st.columns(5)
-            cols[0].metric("Net revenue", fmt_value(sm["net_revenue"], "inr"))
-            cols[1].metric("Gross margin", f"{sm['gross_margin_pct']:.1f}%", help="Net revenue minus the cost of goods")
-            cols[2].metric("After cost to serve (CM1)", f"{sm['cm1_pct']:.1f}%",
-                           help="After channel commission, shipping, payment gateway, COD and packaging")
-            if "cm2_pct" in sm:
-                cols[3].metric("After marketing (CM2)", f"{sm['cm2_pct']:.1f}%", help="After ad spend and influencers")
-            if "ebitda" in sm:
-                cols[4].metric("EBITDA", fmt_value(sm["ebitda"], "inr"), f"{sm['ebitda_pct']:.1f}% of net revenue",
-                               delta_color="normal" if sm["ebitda"] >= 0 else "inverse", help="After fixed costs")
-            stt = pnl.statement(S.conn, start, end, by.lower(), S.client)
             show = (stt.drop(columns=["% of net revenue"]) / 1e5).round(1)
             show["% of net revenue"] = stt["% of net revenue"]
             show = show.reset_index()
-            st.caption(f"{start} to {end}. Rupees lakh, ex-GST; costs are negative. "
-                       + ("Fixed costs and EBITDA are for the business as a whole." if by == "Channel" else ""))
+            st.caption("Rupees lakh, ex-GST; costs are negative. "
+                       + ("Fixed costs and EBITDA are for the business as a whole. " if by_ == "Channel" else "")
+                       + "Channel rates are typical assumptions until the client's contracts are entered "
+                       "(client setup, [pnl.channels.*]).")
             bold = set(pnl.TOTALS)
             st.dataframe(show.style.apply(lambda r: ["font-weight:700" if r["line"] in bold else "" for _ in r], axis=1)
                          .format(precision=1, na_rep=""), hide_index=True, height=35 * (len(show) + 1) + 3)
-            st.caption(sm["rates_note"] + " Edit them in the client setup ([pnl.channels.*]).")
         tr = pnl.monthly_trend(S.conn, shift(S.today, -364), S.today, S.client)
         if len(tr):
             with st.container(border=True):
-                card_title("Margins month by month", "% of net revenue")
+                card_title("Margins month by month", "% of net revenue, last 12 months")
                 st.line_chart(tr.set_index("month")[[c for c in ["gross_margin_pct", "cm1_pct", "cm2_pct", "ebitda_pct"]
                                                      if c in tr]].rename(columns=pretty_name), color=CHART, height=260)
     with tab_ch:
-        pick = st.segmented_control("Period", list(per), default="Last 3 full months", key="ch_period") or "Last 3 full months"
-        start, end = per[pick]
         ce = pnl.channel_economics(S.conn, start, end, S.client)
         if len(ce):
-            st.caption(f"{start} to {end}. Cost to serve = commission and fees, shipping, payment gateway and COD, packaging. "
+            st.caption("Cost to serve = commission and fees, shipping, payment gateway and COD, packaging. "
                        "ROAS = net revenue per rupee of ads.")
             table(ce)
             with st.container(border=True):
                 card_title("Where each channel's rupee goes", "% of net revenue")
                 st.bar_chart(ce.set_index("channel")[["cm2_pct", "cost_to_serve_pct"]].rename(columns=pretty_name),
                              color=CHART[:2], height=260, stack=False)
+        else:
+            st.info("No sales in this period.")
     with tab_cu:
-        sm = cu.summary(S.conn, shift(S.today, -27), S.today)
-        if not sm:
+        mo = cu.monthly(S.conn, S.today)
+        if mo.empty:
             st.info("No website customers in the data.")
         else:
-            c = st.columns(4)
-            c[0].metric("Customers, last 28 days", f"{sm['customers']:,}")
-            c[1].metric("New", f"{sm['new_customers']:,}")
-            c[2].metric("Orders from returning customers", f"{sm['repeat_order_pct']:.1f}%")
-            c[3].metric("Ever ordered twice or more", f"{sm['ordered_twice_or_more_pct']:.1f}%",
-                        help=f"Of {sm['customers_all_time']:,} customers in the data")
-            st.caption(sm["note"])
-            mo = cu.monthly(S.conn, S.today)
+            st.caption("Website customers only: marketplaces and quick commerce do not share who bought.")
             with st.container(border=True):
                 card_title("Customers per month", "New and returning (website)")
                 st.bar_chart(mo.set_index("month")[["new_customers", "returning_customers"]].rename(columns=pretty_name),

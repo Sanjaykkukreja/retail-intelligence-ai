@@ -60,6 +60,12 @@ def _profile(conn, hit: pd.DataFrame, as_of: str) -> dict:
 
 
 def order_to_cash(conn, as_of: str | None = None) -> dict:
+    from .common import data_memo
+    import copy
+    return copy.deepcopy(data_memo(conn, ("order_to_cash", as_of), lambda: _order_to_cash(conn, as_of)))
+
+
+def _order_to_cash(conn, as_of: str | None = None) -> dict:
     x = db.read(conn, "select * from order_xref")
     paid_value = db.read(conn, """select order_ref, sum(taxable_value) as billed_value_ex_gst from fact_order_line
                                   group by order_ref""")

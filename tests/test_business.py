@@ -172,22 +172,61 @@ def test_business_page_and_finance_desks_run(multi, world, tmp_path):
     scheduler.run_routine(conn, load_client(), active_agents(load_client()), "manual", "test")
     conn.close()
     cases = [dict(state={"_test_page": "Business"}),
-             dict(state={"_test_page": "Business", "pl_by": "Month", "pl_period": "Last 12 months"}),
+             dict(state={"_test_page": "Business", "pl_by": "Month", "biz_period": "Last 12 months"}),
              dict(state={"_test_page": "Role dashboards", "dash_agent": "revenue_assurance"}),
              dict(state={"_test_page": "Role dashboards", "dash_agent": "chief_of_staff"}),
              dict(state={"_test_page": "Issues", "issue": "channel_margin:flipkart"}),
-             dict(state={"_test_page": "Agents and data"})]
+             dict(state={"_test_page": "Agents and data"}),
+             dict(state={"_test_page": "Business"}, press=["sc_save"]),            # the KPI editor saves (all ticked)
+             dict(state={"_test_page": "Business", "biz_period": "Last full month"})]
     out = run_cases(dbp, cases)
     for c, o in zip(cases, out):
         assert o["res"] == "ran", (c, o["res"])
-    assert "EBITDA" in out[0]["metrics"] and "After marketing (CM2)" in out[0]["metrics"]
-    assert "Customers, last 28 days" in out[0]["metrics"]
+    md = out[0]["md"]
+    assert "ri-tile" in md and "EBITDA, % of net revenue" in md and "vs previous" in md        # the tiles on top
+    for g in ("**Sales**", "**Profit (P&L)**", "**Channels**", "**Customers**", "**Website**", "**Operations**", "**Right now**"):
+        assert g in md, g                                                                       # every KPI group
     assert "Reset demo" in out[5]["buttons"]
-    # website-only data: the page still opens and stops at CM1
+    # website-only data: the page still opens, with no profit-after-marketing rows
     w = tmp_path / "w.db"
     shutil.copy(world["db_path"], w)
     o = run_cases(w, [dict(state={"_test_page": "Business"})])[0]
-    assert o["res"] == "ran" and "EBITDA" not in o["metrics"]
+    assert o["res"] == "ran" and "EBITDA, % of net revenue" not in o["md"] and "**Sales**" in o["md"]
+
+
+def test_scorecard_periods_values_and_choices(multi, tmp_path):
+    from retail_intel.metrics import scorecard as sc
+    p = sc.periods("2026-11-29")
+    assert p["Last full month"] == ("2026-10-01", "2026-10-31", "2026-09-01", "2026-09-30")
+    assert p["Month to date"] == ("2026-11-01", "2026-11-29", "2026-10-01", "2026-10-29")
+    assert p["Last 28 days"] == ("2026-11-02", "2026-11-29", "2026-10-05", "2026-11-01")
+    assert p["Last 3 full months"] == ("2026-08-01", "2026-10-31", "2026-05-01", "2026-07-31")
+    c, cl = multi["conn"], load_client()
+    df = sc.compute(c, "2026-11-23", "Last full month", client=cl).set_index("name")
+    assert set(df["group"]) == set(sc.GROUPS)
+    oct_net = c.execute("select sum(net_revenue) from fact_order_line where order_date between '2026-10-01' and '2026-10-31'").fetchone()[0]
+    sep_net = c.execute("select sum(net_revenue) from fact_order_line where order_date between '2026-09-01' and '2026-09-30'").fetchone()[0]
+    r = df.loc["net_revenue"]
+    assert abs(r["value"] - oct_net) < 1 and abs(r["previous"] - sep_net) < 1
+    assert abs(r["change_value"] - 100 * (oct_net - sep_net) / sep_net) < 1e-6
+    assert r["tone"] == ("good" if oct_net > sep_net else "bad")
+    assert df.loc["discount_pct", "change"].endswith("pts")                                     # percentages in points
+    assert df.loc["paid_not_dispatched", "previous_period"] == "now"
+    shares = df[df.index.str.startswith("share_")]["value"].sum()
+    assert abs(shares - 100) < 0.01                                                              # channel shares add up
+    first = sc.compute(c, "2026-11-23", "Last 12 months", client=cl)
+    assert (first.loc[first["kind"] == "period", "previous_period"] == "–").all()               # no year before: no compare
+    # each person's own list and tiles
+    dbp = tmp_path / "s.db"
+    shutil.copy(multi["db"], dbp)
+    k = db.connect(dbp)
+    assert sc.get_choice(k, "a@x.in")["tiles"] == sc.DEFAULT_TILES and len(sc.get_choice(k)["rows"]) == len(sc.catalogue())
+    got = sc.set_choice(k, ["net_revenue", "nope", "ebitda"], ["ebitda"], "a@x.in")
+    assert got == {"rows": ["net_revenue", "ebitda"], "tiles": ["ebitda"]}
+    assert len(sc.get_choice(k, "b@x.in")["rows"]) == len(sc.catalogue())                     # others keep theirs
+    with pytest.raises(ValueError):
+        sc.set_choice(k, ["net_revenue"], sc.DEFAULT_TILES + ["orders"], "a@x.in")
+    assert sc.set_choice(k, None, user="a@x.in")["tiles"] == sc.DEFAULT_TILES
 
 
 def test_today_shows_ebitda_and_it_opens_the_pnl(multi, tmp_path):

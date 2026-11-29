@@ -31,6 +31,14 @@ def position(conn, as_of: str | None = None) -> pd.DataFrame:
 
 
 def stockout_events(conn, as_of: str | None = None, min_days: int = 2, min_lost_units: float = 1.0) -> pd.DataFrame:
+    """Runs of days with zero stock (remembered until the data changes; see _stockout_events)."""
+    from .common import data_memo
+    as_of = as_of or _as_of(conn)
+    return data_memo(conn, ("stockout_events", as_of, min_days, min_lost_units),
+                     lambda: _stockout_events(conn, as_of, min_days, min_lost_units))
+
+
+def _stockout_events(conn, as_of: str | None = None, min_days: int = 2, min_lost_units: float = 1.0) -> pd.DataFrame:
     """Runs of days with zero stock. Lost sales are estimated from the SKU's in-stock run-rate before the event."""
     as_of = as_of or _as_of(conn)
     tot = db.read(conn, "select master_sku_id, date, sum(qty) as q from fact_inventory_daily where date <= ? "

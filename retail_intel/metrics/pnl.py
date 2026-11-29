@@ -67,8 +67,15 @@ def _lines(conn, start: str, end: str) -> pd.DataFrame:
 
 
 def components(conn, start: str, end: str, client=None) -> pd.DataFrame:
-    """One row per month x channel with every P&L line (rupees, ex-GST)."""
+    """One row per month x channel with every P&L line (rupees, ex-GST). Remembered until the data changes."""
+    import json
+    from .common import data_memo
     R = rates(client)
+    return data_memo(conn, ("pnl_components", start, end, json.dumps(R, sort_keys=True)),
+                     lambda: _components(conn, start, end, R))
+
+
+def _components(conn, start: str, end: str, R: dict) -> pd.DataFrame:
     ol = _lines(conn, start, end)
     if ol.empty:
         return pd.DataFrame()

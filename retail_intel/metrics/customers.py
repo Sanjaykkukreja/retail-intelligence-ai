@@ -20,6 +20,14 @@ SITE = "coalesce(channel, 'website') = 'website'"
 
 
 def _orders(conn, end: str | None = None) -> pd.DataFrame:
+    """Website orders up to `end`, each with its customer's first order date. A customer's first order is the same
+    whatever the end date, so all orders are read once (remembered until the data changes) and then cut."""
+    from .common import data_memo
+    o = data_memo(conn, ("website_orders",), lambda: _all_orders(conn))
+    return o if end is None else o[o["order_date"] <= end].reset_index(drop=True)
+
+
+def _all_orders(conn, end: str | None = None) -> pd.DataFrame:
     o = db.read(conn, f"""select order_ref, min(order_date) as order_date, max(customer_id) as customer_id,
                                  sum(net_revenue) as value
                           from fact_order_line where recognized = 1 and {SITE} and customer_id <> ''

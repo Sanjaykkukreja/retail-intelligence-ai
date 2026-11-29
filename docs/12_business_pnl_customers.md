@@ -27,6 +27,31 @@ Channels (net revenue): Amazon ₹6.5 Cr, website ₹5.5 Cr, Nykaa ₹4.7 Cr, qu
 
 The tests use the smaller website-only data (a ₹2 Cr brand), so every planted number in them is unchanged.
 
+## The Business page is a KPI dashboard
+
+Choose the period at the top: last 28 days, month to date, last full month, last 3 full months or last 12 months.
+Every number is compared with the period just before it, of the same length:
+- a full month is compared with the month before;
+- month to date is compared with the same days of last month.
+
+When the data does not reach back that far, the comparison is left blank. It is never compared with a half-covered
+period.
+
+1. **Tiles on top**: up to six KPIs, each with its change against the previous period. The change is green when it
+   moved the right way and red when it moved the wrong way. The defaults are net revenue, gross margin %, CM2 %,
+   EBITDA %, repeat order % and website conversion.
+2. **All KPIs**: about 60 numbers in groups: Sales, Profit (P&L), Channels, Customers, Website, Operations and Right
+   now. Each row shows this period, the previous period and the change. Percentages change in points; amounts and
+   counts change in %. "Right now" holds positions as they stand today, such as stuck orders, stockouts and open
+   issues, whatever the period.
+3. **Add or remove KPIs**: a tick list with two boxes per KPI. **Show** keeps it in the table; **Tile** pins it on
+   top. "Show all again" resets the list. Each person's choice is saved for them only and survives restarts.
+4. **Detail**: the P&L, channels, customers and website funnel tabs, for the same period.
+
+A KPI with no data in either period is left out. For example, without ad spend data there are no marketing rows.
+The KPI list lives in retail_intel/metrics/scorecard.py: one line per KPI, with its group, unit and which direction
+is good.
+
 ## P&L (Business page, P&L tab; tools pnl_statement, pnl_summary, channel_economics)
 
 Gross sales → discounts → returns → **net revenue** → COGS → **gross margin**

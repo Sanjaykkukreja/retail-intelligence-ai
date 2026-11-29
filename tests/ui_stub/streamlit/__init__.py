@@ -49,6 +49,8 @@ class Stub:
             if k == "segmented_control":
                 LOG.append(("OPTIONS", (list(a[1]) if len(a) > 1 else list(kw.get("options", [])),)))
                 return session_state.get(kw.get("key"), kw.get("default")) if kw.get("key") else kw.get("default")
+            if k == "data_editor":
+                return a[0]
             if k == "number_input":
                 return kw.get("value", 0)
             if k == "toggle":
@@ -82,6 +84,7 @@ _root = Stub()
 def __getattr__(k):
     if k == "secrets": raise FileNotFoundError("no secrets")
     if k == "sidebar": return _root
+    if k == "column_config": return Stub()
     return getattr(_root, k)
 class _Secrets:
     def __contains__(self, k): raise FileNotFoundError("no secrets")
