@@ -95,7 +95,26 @@ if (Path(_SRC) / "wms" / "wms_stock_snapshots.csv").exists() and _lc().id == "de
         from retail_intel.pipeline import run_pipeline
         with st.spinner("Adding six more days of trading to the demo (about a minute)..."):
             extend(_SRC, _TRUTH)
-            run_pipeline()
+            _EXTENDED = True
+# The files and the database must reach the same day. If they do not (a rebuild was stopped or failed), rebuild now
+# and say why if it cannot, instead of quietly showing old numbers.
+if (Path(_SRC) / "wms" / "wms_stock_snapshots.csv").exists() and Path(DB_PATH).exists() and not os.environ.get("RI_DB_PATH"):
+    from retail_intel.metrics.common import as_of as _as_of
+    from retail_intel.synth.extend_days import last_day as _last_day
+    _c = db.connect(DB_PATH)
+    try:
+        _db_day = _as_of(_c)
+    except Exception:
+        _db_day = ""
+    _c.close()
+    if _db_day < _last_day(_SRC).isoformat():
+        from retail_intel.pipeline import run_pipeline
+        with st.spinner(f"Loading the new days into the database ({_db_day} to {_last_day(_SRC)})..."):
+            _r = run_pipeline()
+        if _r["status"] != "ok":
+            st.warning("The data check stopped loading the new days, so the app still shows data to "
+                       f"{_db_day}. What it found:\n\n" + _r["blockers"].to_string(index=False))
+        else:
             _EXTENDED = True
 
 conn = db.connect(DB_PATH)
