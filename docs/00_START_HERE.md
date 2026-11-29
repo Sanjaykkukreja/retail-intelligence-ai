@@ -36,7 +36,7 @@ Older copies in the Drive folder (`retail-intelligence-ai.zip`, `03_agent_design
 
 ## How a build session starts
 1. Open the chat inside this project, with the SMB Automation folder connected in the Claude desktop app. Claude reads the code from the folder directly; no zip upload needed. Without the folder, attach the latest zip.
-2. Claude runs the tests (114 today) and confirms the state before changing anything.
+2. Claude runs the tests (116 today) and confirms the state before changing anything.
 3. One goal per session; close with all tests passing and one CHANGELOG row.
 
 ## Locked rules (full list in the guide)

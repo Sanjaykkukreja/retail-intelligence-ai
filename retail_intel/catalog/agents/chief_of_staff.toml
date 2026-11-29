@@ -43,12 +43,3 @@ title = "Month by month (month on month only between comparable months)"
 tool = "monthly_trend"
 args = {}
 
-[[dashboard.tables]]
-title = "Biggest open issues by rupee impact"
-tool = "list_findings"
-args = { limit = 10 }
-
-[[dashboard.tables]]
-title = "Decisions waiting for you"
-tool = "list_recommendations"
-args = { status = "proposed" }

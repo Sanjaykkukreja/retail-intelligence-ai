@@ -195,12 +195,16 @@ def list_issues(conn, agents, include_closed: bool = True) -> pd.DataFrame:
                          source="finding" if r is not None else "routine"))
     df = pd.DataFrame(rows, columns=["key", "title", "type", "owner", "owner_name", "severity", "impact_inr", "status",
                                      "next_step", "pending", "actions", "handovers", "rec_id", "updated", "source"])
+    if df.empty:
+        df["critical"] = pd.Series(dtype=bool)
     if not include_closed:
         df = df[df["status"].isin(OPEN)]
     if df.empty:
         return df
+    df["critical"] = df["severity"] == "high"
     df["_o"] = df["status"].map(ORDER)
-    return df.sort_values(["_o", "impact_inr"], ascending=[True, False], na_position="last").drop(columns="_o").reset_index(drop=True)
+    return df.sort_values(["_o", "critical", "impact_inr"], ascending=[True, False, False],
+                          na_position="last").drop(columns="_o").reset_index(drop=True)
 
 
 def counts(conn, agents) -> dict:

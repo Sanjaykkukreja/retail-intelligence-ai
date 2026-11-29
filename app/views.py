@@ -158,7 +158,27 @@ def run_routines():
     return log[log["new"]] if len(log) else log
 
 
+PRETTY = {"sales_28d": "Sales, 28 days (Rs)", "yoy_pct": "vs last year %", "like_for_like_pct": "Like for like %",
+          "margin_vs_target_pp": "Margin vs target (pts)", "est_impact_inr": "Impact (Rs)", "mom_per_day_pct": "Month on month %",
+          "margin_last_year_pct": "Margin last year %"}
+
+
+def pretty_name(c: str) -> str:
+    """Column names people read: words, units at the end."""
+    if c in PRETTY:
+        return PRETTY[c]
+    n = str(c)
+    unit = " (Rs)" if n.endswith("_inr") else " %" if n.endswith("_pct") else " (pts)" if n.endswith("_pp") else ""
+    for suf in ("_inr", "_pct", "_pp"):
+        if n.endswith(suf):
+            n = n[: -len(suf)]
+    n = n.replace("_28d", " 28 days").replace("yoy", "vs last year").replace("sku", "SKU").replace("_", " ").strip()
+    return (n[:1].upper() + n[1:] + unit) if n else str(c)
+
+
 def table(df: pd.DataFrame, **kw):
+    if isinstance(df, pd.DataFrame) and len(df.columns):
+        df = df.rename(columns={c: pretty_name(c) for c in df.columns})
     st.dataframe(df, hide_index=True, **kw)          # tables stretch to the page width by default
 
 
@@ -170,14 +190,16 @@ HOME_CSS = """<style>
 .ri-tile .v{font-size:1.45rem;font-weight:600;color:#1A1A18}
 .ri-tile .n{font-size:.76rem;color:#6B6A65}
 .ri-tile .n.good{color:#1F7A4D;font-weight:600}.ri-tile .n.bad{color:#B42318;font-weight:600}
-.ri-tile{height:100%;box-sizing:border-box;cursor:pointer}
+.ri-tile{height:100%;box-sizing:border-box}
+.ri-tile.ri-bare{background:transparent;border:none;padding:0}
+[class*="st-key-ri_tiles"] [data-testid="stHorizontalBlock"]{flex-wrap:wrap !important;gap:12px !important}
+[class*="st-key-ri_tiles"] [data-testid="stColumn"]{flex:1 1 calc(33.3% - 12px) !important;min-width:calc(33.3% - 12px) !important;width:auto !important}
+@media (max-width:640px){[class*="st-key-ri_tiles"] [data-testid="stColumn"]{min-width:calc(50% - 8px) !important;flex-basis:calc(50% - 8px) !important}}
 .st-key-ri_tiles [data-testid="stHorizontalBlock"]{flex-wrap:wrap !important;gap:12px !important}
 .st-key-ri_tiles [data-testid="stColumn"]{flex:1 1 calc(33.3% - 12px) !important;min-width:calc(33.3% - 12px) !important;width:auto !important}
 @media (max-width:640px){.st-key-ri_tiles [data-testid="stColumn"]{min-width:calc(50% - 8px) !important;flex-basis:calc(50% - 8px) !important}}
-[class*="st-key-tile_"]{position:relative}
-[class*="st-key-tile_"] .stButton{position:absolute;inset:0;margin:0}
-[class*="st-key-tile_"] .stButton button{width:100%;height:100%;opacity:0}
-[class*="st-key-tile_"]:hover .ri-tile{border-color:#E8590C}
+[class*="st-key-tile_"] .stButton button{padding:0;min-height:0;color:#C2410C;font-weight:600}
+[class*="st-key-tile_"] .stButton{margin-top:-6px}
 .ri-story{font-size:1.3rem;line-height:1.5;font-weight:500;color:#1A1A18;margin:2px 0 6px}
 .ri-story .good{color:#1F7A4D;font-weight:700}.ri-story .bad{color:#B42318;font-weight:700}
 .ri-story .accent{color:#C2410C;font-weight:700}
@@ -203,9 +225,24 @@ def _review(today: str, data_key: str):
         return {}
 
 
-def _tile_html(t) -> str:
+def tile_grid(ts: list[dict], prefix: str):
+    """Number tiles, two to a row on a phone, each with a link to where the number comes from."""
+    st.markdown(HOME_CSS, unsafe_allow_html=True)
+    with st.container(key=f"ri_tiles_{prefix}" if prefix != "tile_go_" else "ri_tiles"):
+        cols = st.columns(len(ts) or 1)
+        for col, t in zip(cols, ts):
+            with col.container(border=True, key=f"tile_{prefix}{t['name']}"):
+                st.markdown(_tile_html(t, boxed=False), unsafe_allow_html=True)
+                if t.get("page") and st.button(f"{t.get('link', 'Open')} ›", key=f"{prefix}{t['name']}", type="tertiary"):
+                    if t["page"] == "Decisions":
+                        st.session_state.pop("issue", None)
+                    go(t["page"], **t["state"])
+
+
+def _tile_html(t, boxed: bool = True) -> str:
     from style import esc
-    return (f'<div class="ri-tile"><span class="l">{esc(t["label"])}</span><span class="v">{esc(t["text"])}</span>'
+    cls = "ri-tile" if boxed else "ri-tile ri-bare"
+    return (f'<div class="{cls}"><span class="l">{esc(t["label"])}</span><span class="v">{esc(t["text"])}</span>'
             f'<span class="n {t["tone"]}">{esc(t["note"])}</span></div>')
 
 
@@ -280,16 +317,7 @@ def page_control_tower():
     head_l.markdown('<div class="ri-label">Your numbers</div>', unsafe_allow_html=True)
     with head_r:
         _edit_tiles()
-    ts = home.tiles(S.conn, S.agents, who())
-    with st.container(key="ri_tiles"):
-        cols = st.columns(len(ts) or 1)
-        for col, t in zip(cols, ts):
-            with col.container(key=f"tile_{t['name']}"):
-                st.markdown(_tile_html(t), unsafe_allow_html=True)
-                if st.button(f"Open {t['label']}", key=f"tile_go_{t['name']}"):
-                    if t["page"] == "Decisions":
-                        st.session_state.pop("issue", None)
-                    go(t["page"], **t["state"])
+    tile_grid(home.tiles(S.conn, S.agents, who()), "tile_go_")
 
     # 2. the story
     rev = _review(S.today, str(db.read(S.conn, "select count(*) n from fact_offers").iloc[0, 0])
@@ -479,14 +507,18 @@ def page_roles():
     d = agent_dashboard(S.conn, t, S.agents, Toolbox(S.db_path))
     page_header(t.name, t.goal, eyebrow=t.role)
     pills((t.autonomy_label, ""), (t.cadence, ""))
-    top = st.columns(1 + len(d["guardrails"]))
-    if d["north_star"]:
-        kpi(top[0], d["north_star"], "North star: the number this agent is judged on")
-    for c, k in zip(top[1:], d["guardrails"]):
-        kpi(c, k, "Guardrail: must not get worse while the north star improves")
-    if d["kpis"]:
-        for c, k in zip(st.columns(len(d["kpis"])), d["kpis"]):
-            kpi(c, k)
+    from retail_intel.platform import home
+    ks = ([dict(d["north_star"], _note="North star")] if d["north_star"] else []) + \
+         [dict(k, _note="Guardrail") for k in d["guardrails"]] + [dict(k, _note="") for k in d["kpis"]]
+    seen, ts = set(), []
+    for k in ks:
+        if k["name"] in seen:
+            continue
+        seen.add(k["name"])
+        page, state, link = home.tile_target(k["name"], S.agents, here=t.id, label=k["label"])
+        ts.append(dict(name=k["name"], label=k["label"], text=k["text"], note=k["_note"], tone="", page=page,
+                       state=state, link=link))
+    tile_grid(ts, f"rt_{t.id}_")
     from retail_intel.platform import issues
     allis = issues.list_issues(S.conn, S.agents)
     oversees = "*" in t.finding_types
@@ -503,7 +535,8 @@ def page_roles():
             st.caption("The Chief of staff answers for every role, so it sees every open issue; each row names its owner.")
         issue_rows(open_mine, f"ri_{t.id}_", empty="No open issues for this role.")
     with tab_data:
-        for tb in d["tables"]:
+        st.caption("The numbers behind this role. Issues and decisions are on the Issues tab.")
+        for tb in [x for x in d["tables"] if x.get("tool") not in ("list_recommendations", "list_findings")]:
             st.markdown(f"**{tb['title']}**")
             if tb["error"]:
                 st.error(tb["error"])
@@ -571,7 +604,8 @@ def issue_rows(df: pd.DataFrame, key_prefix: str, empty: str = "No issues here."
     for _, r in (df.head(limit) if limit else df).iterrows():
         with st.container(border=True):
             imp = fmt_value(r["impact_inr"], "inr") if pd.notna(r["impact_inr"]) else ""
-            st.markdown(f"{STATUS_BADGE.get(r['status'], r['status'])} · {r['owner_name']}" + (f" · **{imp}**" if imp else ""))
+            crit = ":red-background[**Critical**] " if r.get("severity") == "high" else ""
+            st.markdown(f"{crit}{STATUS_BADGE.get(r['status'], r['status'])} · {r['owner_name']}" + (f" · **{imp}**" if imp else ""))
             if st.button(r["title"], key=f"{key_prefix}{r['key']}", type="tertiary", icon=":material/chevron_right:"):
                 open_issue(r["key"])
             if r["next_step"]:
@@ -591,7 +625,8 @@ def issue_detail(key: str):
     if st.button("All issues", icon=":material/arrow_back:", key="iss_back", type="tertiary"):
         st.session_state.pop("issue", None); st.rerun()
     imp = fmt_value(i["impact_inr"], "inr") if pd.notna(i["impact_inr"]) else ""
-    st.markdown(f"{STATUS_BADGE.get(i['status'], i['status'])} · owned by **{i['owner_name']}**" + (f" · **{imp}**" if imp else ""))
+    crit = ":red-background[**Critical**] " if i.get("severity") == "high" else ""
+    st.markdown(f"{crit}{STATUS_BADGE.get(i['status'], i['status'])} · owned by **{i['owner_name']}**" + (f" · **{imp}**" if imp else ""))
     st.subheader(i["title"])
     if i["next_step"]:
         st.caption(f"Next: {i['next_step']}")

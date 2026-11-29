@@ -104,7 +104,8 @@ def agent_dashboard(conn, t: AgentTemplate, agents: list[AgentTemplate], box=Non
             args = fill_args(tb.get("args", {}), values) or {}
             res = box.call_ex(tb["tool"], args)
             rows = _main_rows(res.result) if res.ok else None
-            tables.append(dict(title=tb["title"], rows=pd.DataFrame(rows or []), error=None if res.ok else res.result))
+            tables.append(dict(title=tb["title"], tool=tb["tool"], rows=pd.DataFrame(rows or []),
+                               error=None if res.ok else res.result))
     recs = recommendations_by_agent(conn, agents)
     mine = recs if "*" in t.finding_types else recs[recs["agent"] == t.id]   # the chief of staff answers for all
     return dict(agent=t, north_star=vals.get(t.north_star), guardrails=[vals[g] for g in t.guardrails if g in vals],

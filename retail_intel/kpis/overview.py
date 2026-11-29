@@ -6,21 +6,29 @@ from ..actions import ensure as _ensure_recs
 from ..platform.registry import kpi
 
 
-@kpi("open_decisions", "Decisions waiting for you", "count", "down")
+def _issues(conn):
+    from ..platform import issues
+    from ..platform.catalog import active_agents, load_client
+    df = issues.list_issues(conn, active_agents(load_client()), include_closed=False)
+    return df
+
+
+@kpi("open_decisions", "Issues waiting for your decision", "count", "down")
 def open_decisions(conn):
-    _ensure_recs(conn)
-    return conn.execute("select count(*) from recommendations where status='proposed'").fetchone()[0]
+    """Open issues where a fix or a prepared action needs approval (the same count as the Issues page)."""
+    df = _issues(conn)
+    return int((df["status"] == "waiting for you").sum()) if len(df) else 0
 
 
-@kpi("rupees_at_stake", "Rupee impact of decisions waiting", "inr", "down")
+@kpi("rupees_at_stake", "Rupees at stake in issues waiting for you", "inr", "down")
 def rupees_at_stake(conn):
-    """Sum of estimated impact on recommendations still waiting for a decision."""
-    _ensure_recs(conn)
-    return conn.execute("select coalesce(sum(est_impact_inr),0) from recommendations where status='proposed'").fetchone()[0]
+    """Estimated impact of open issues waiting for a decision."""
+    df = _issues(conn)
+    return float(df.loc[df["status"] == "waiting for you", "impact_inr"].fillna(0).sum()) if len(df) else 0.0
 
 
-@kpi("high_findings", "High-severity issues open", "count", "down")
+@kpi("high_findings", "Critical issues open", "count", "down")
 def high_findings(conn):
-    if not db.table_exists(conn, "findings"):
-        return 0
-    return conn.execute("select count(*) from findings where is_current=1 and severity='high'").fetchone()[0]
+    """Open issues marked critical (high severity)."""
+    df = _issues(conn)
+    return int((df["severity"] == "high").sum()) if len(df) else 0

@@ -65,14 +65,22 @@ def tile_owner(name: str, agents) -> str:
 ISSUE_TILES = {"open_decisions", "rupees_at_stake", "high_findings"}
 
 
-def tile_target(name: str, agents) -> tuple[str, dict]:
-    """Where a tile opens: the waiting issues, or the dashboard of the role that owns the number."""
+def tile_target(name: str, agents, here: str | None = None, label: str = "") -> tuple[str, dict, str]:
+    """Where a tile leads, and the link text. Issue counts open the waiting issues (for this role on a role page);
+    a number owned by another role opens that role; a role's own number opens a question to its agent."""
     if name in ISSUE_TILES:
-        return "Decisions", {"iss_view": "Waiting for you"}
+        state = {"iss_view": "Waiting for you"}
+        here_t = next((t for t in agents if t.id == here), None)
+        if here_t is not None and "*" not in here_t.finding_types:
+            state["iss_role"] = here
+        return "Decisions", state, "See issues"
     specialist = next((t.id for t in agents if t.north_star == name and "*" not in t.finding_types), None) or \
         next((t.id for t in agents if name in t.kpis and "*" not in t.finding_types), None)
-    owner = specialist or next((t.id for t in agents if name in t.kpis or t.north_star == name), None)
-    return "Role dashboards", {"dash_agent": owner or (agents[0].id if agents else "")}
+    owner = specialist or next((t.id for t in agents if name in t.kpis or t.north_star == name), None) \
+        or (agents[0].id if agents else "")
+    if here and owner == here:
+        return "Ask an agent", {"ask_agent": here, "ask_prefill": f"What is driving '{label or name}' and what should we do?"}, "Ask why"
+    return "Role dashboards", {"dash_agent": owner}, "Open"
 
 
 def tiles(conn, agents, user: str = "") -> list[dict]:
@@ -90,9 +98,9 @@ def tiles(conn, agents, user: str = "") -> list[dict]:
             note = ("festive and sale days left out" if "lfl" in k["name"] else "same dates last year")
             tone = "good" if float(v) > 0 else "bad"
             k["text"] = f"{float(v):+.1f}%"
-        page, state = tile_target(k["name"], agents)
+        page, state, link = tile_target(k["name"], agents, label=k["label"])
         out.append(dict(name=k["name"], label=k["label"], text=k["text"], note=note, tone=tone, error=k["error"],
-                        page=page, state=state))
+                        page=page, state=state, link=link))
     return out
 
 

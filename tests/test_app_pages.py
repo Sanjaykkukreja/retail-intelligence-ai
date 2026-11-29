@@ -87,6 +87,9 @@ def test_every_page_runs_and_buttons_land_right(world, tmp_path):
     assert "Forward" in detail["buttons"] and "Dismiss" in detail["buttons"]
     assert margin_tile["res"] == "jumped" and margin_tile["state"]["dash_agent"] == "margin_control"
     assert dec_tile["res"] == "jumped"
+    assert "Critical" in decisions["md"]                                               # critical tag in the list
+    cos = out[len(pages)]                                                               # first role page run
+    assert any(b.endswith("›") for b in cos["buttons"])                                  # tiles link somewhere
 
 
 def test_a_password_keeps_strangers_out(world, tmp_path):

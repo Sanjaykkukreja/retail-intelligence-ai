@@ -83,3 +83,26 @@ def test_detail_has_everything(env):
     assert g["rec"] is not None and g["finding"] is not None and g["question"] is not None
     assert len(g["actions"]) >= 1 and len(g["handovers"]) >= 1
     assert {"raised"} <= set(g["history"]["event"])
+
+
+def test_counts_agree_everywhere_and_critical_first(env):
+    """The decisions tile, the Issues page and the role pages count the same thing; critical issues lead."""
+    from retail_intel.kpis.overview import high_findings, open_decisions
+    conn, _, agents = env
+    df = issues.list_issues(conn, agents)
+    assert open_decisions(conn) == int((df["status"] == "waiting for you").sum())
+    assert high_findings(conn) == int(df[df["status"].isin(issues.OPEN)]["critical"].sum())
+    waiting = df[df["status"] == "waiting for you"]
+    assert list(waiting["critical"]) == sorted(waiting["critical"], reverse=True)       # critical first
+    assert waiting["critical"].any()
+
+
+def test_role_tiles_lead_somewhere(env):
+    from retail_intel.platform import home
+    _, _, agents = env
+    assert home.tile_target("open_decisions", agents, here="replenishment")[:2] == \
+        ("Decisions", {"iss_view": "Waiting for you", "iss_role": "replenishment"})
+    page, state, link = home.tile_target("mtd_margin_pct", agents, here="chief_of_staff")
+    assert page == "Role dashboards" and state["dash_agent"] == "margin_control" and link == "Open"
+    page, state, link = home.tile_target("mtd_margin_pct", agents, here="margin_control", label="Margin")
+    assert page == "Ask an agent" and link == "Ask why" and "Margin" in state["ask_prefill"]

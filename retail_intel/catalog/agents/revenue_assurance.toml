@@ -30,11 +30,6 @@ max_steps = 5
 max_cost_usd = 0.15
 
 [[dashboard.tables]]
-title = "Order-to-cash gaps"
-tool = "list_findings"
-args = { types = ["paid_not_dispatched", "dispatched_not_billed", "web_tracking_gap"], current_only = false }
-
-[[dashboard.tables]]
 title = "Dispatch speed, last 28 days"
 tool = "fulfilment_speed"
 args = { start = "$d28", end = "$today" }
