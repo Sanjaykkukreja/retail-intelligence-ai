@@ -18,7 +18,10 @@ sys.path.insert(0, str(HERE))
 # drop the old copies so the new code is loaded (otherwise a push can break the app until a reboot).
 _code_mtime = max(f.stat().st_mtime for d in (HERE.parent / "retail_intel", HERE) for f in d.rglob("*.py"))
 if getattr(sys, "_ri_code_mtime", None) != _code_mtime:      # also true on the first run: harmless, nothing loaded yet
-    for _m in [m for m in sys.modules if m.split(".")[0] in ("retail_intel", "views", "style")]:
+    _app = str(HERE.resolve()) + "/"                        # every module in app/ (views, style, gate, ...) and the
+    for _m in [m for m, mod in list(sys.modules.items())     # retail_intel package, whatever new files are added
+               if m != "__main__" and (m.split(".")[0] == "retail_intel"
+                                       or str(getattr(mod, "__file__", "") or "").startswith(_app))]:
         del sys.modules[_m]
 sys._ri_code_mtime = _code_mtime
 
