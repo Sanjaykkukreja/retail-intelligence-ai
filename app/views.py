@@ -46,6 +46,15 @@ def kpi(col, k, help_text=None):
     col.metric(k["label"], k["text"], help=help_text or k.get("error") or None)
 
 
+def who() -> str:
+    """The signed-in person, for the audit trail."""
+    return S.user["email"] if getattr(S, "user", None) else "owner"
+
+
+def allowed(perm: str) -> bool:
+    return S.can(perm) if hasattr(S, "can") else True
+
+
 def agent_name(agent_id) -> str:
     return S.by_id[agent_id].name if agent_id in S.by_id else "-"
 
@@ -65,11 +74,12 @@ def rec_list(recs: pd.DataFrame, key_prefix: str, empty: str = "Nothing waiting.
                 st.info(f"Outcome: {r['outcome_note']}")
             note = st.text_input("Note (optional)", key=f"{key_prefix}n{r['id']}", placeholder="e.g. PO raised with supplier")
             c1, c2, c3, _ = st.columns([1, 1, 1, 3])
-            if r["status"] == "proposed" and c1.button("Approve", key=f"{key_prefix}a{r['id']}", type="primary"):
-                decide(S.conn, int(r["id"]), True, note); S.persist(); st.rerun()
-            if r["status"] == "proposed" and c2.button("Reject", key=f"{key_prefix}r{r['id']}"):
-                decide(S.conn, int(r["id"]), False, note); S.persist(); st.rerun()
-            if r["status"] == "approved" and c3.button("Mark done", key=f"{key_prefix}d{r['id']}"):
+            ok = not allowed("approve")
+            if r["status"] == "proposed" and c1.button("Approve", key=f"{key_prefix}a{r['id']}", type="primary", disabled=ok):
+                decide(S.conn, int(r["id"]), True, note, by=who()); S.persist(); st.rerun()
+            if r["status"] == "proposed" and c2.button("Reject", key=f"{key_prefix}r{r['id']}", disabled=ok):
+                decide(S.conn, int(r["id"]), False, note, by=who()); S.persist(); st.rerun()
+            if r["status"] == "approved" and c3.button("Mark done", key=f"{key_prefix}d{r['id']}", disabled=ok):
                 mark_done(S.conn, int(r["id"]), note); S.persist(); st.rerun()
             st.caption(f"#{r['id']} · {r['status']}")
 
@@ -96,10 +106,10 @@ def action_list(acts: pd.DataFrame, key_prefix: str, empty: str = "Nothing waiti
             if a["status"] == "proposed":
                 note = st.text_input("Note (optional)", key=f"{key_prefix}n{a['id']}")
                 c1, c2, _ = st.columns([1.3, 1, 3])
-                if c1.button("Approve and send", key=f"{key_prefix}ok{a['id']}", type="primary"):
-                    ae.approve(S.conn, int(a["id"]), "owner", note); S.persist(); st.rerun()
-                if c2.button("Reject", key=f"{key_prefix}no{a['id']}"):
-                    ae.reject(S.conn, int(a["id"]), "owner", note); S.persist(); st.rerun()
+                if c1.button("Approve and send", key=f"{key_prefix}ok{a['id']}", type="primary", disabled=not allowed("approve")):
+                    ae.approve(S.conn, int(a["id"]), who(), note); S.persist(); st.rerun()
+                if c2.button("Reject", key=f"{key_prefix}no{a['id']}", disabled=not allowed("approve")):
+                    ae.reject(S.conn, int(a["id"]), who(), note); S.persist(); st.rerun()
             else:
                 st.caption(f"{a['status']} · {a.get('delivery') or ''} {a.get('result') or ''}".strip())
 
@@ -121,8 +131,9 @@ def case_list(cs: pd.DataFrame, key_prefix: str, empty: str = "No hand-overs yet
             if len(rows):
                 st.caption(f"{int(c['items'])} items")
                 table(rows.head(10))
-            if c["status"] in ("open", "accepted") and st.button("Mark done", key=f"{key_prefix}cd{c['id']}"):
-                cases.update(S.conn, int(c["id"]), "done", "owner", "closed by the owner"); S.persist(); st.rerun()
+            if c["status"] in ("open", "accepted") and st.button("Mark done", key=f"{key_prefix}cd{c['id']}",
+                                                                 disabled=not allowed("approve")):
+                cases.update(S.conn, int(c["id"]), "done", who(), "closed by the owner"); S.persist(); st.rerun()
 
 
 def team_feed(limit: int = 8):
@@ -140,10 +151,10 @@ def team_feed(limit: int = 8):
 
 
 def run_routines():
-    log = run_playbooks(S.conn, S.client, S.agents)
+    from retail_intel.platform import scheduler
+    log = scheduler.run_routine(S.conn, S.client, S.agents, "manual", "app")["log"]
     S.persist()
-    new = log[log["new"]]
-    return new
+    return log[log["new"]] if len(log) else log
 
 
 def table(df: pd.DataFrame, **kw):
@@ -230,11 +241,11 @@ def _growth_map_html(g: pd.DataFrame) -> str:
 
 def _decide_item(item, ok: bool):
     if item["kind"] == "rec":
-        decide(S.conn, item["id"], ok, "from Today")
+        decide(S.conn, item["id"], ok, "from Today", by=who())
     elif ok:
-        ae.approve(S.conn, item["id"], "owner", "from Today")
+        ae.approve(S.conn, item["id"], who(), "from Today")
     else:
-        ae.reject(S.conn, item["id"], "owner", "from Today")
+        ae.reject(S.conn, item["id"], who(), "from Today")
     S.persist()
     st.rerun()
 
@@ -245,13 +256,13 @@ def _edit_tiles():
     with st.popover("Edit tiles", icon=":material/tune:"):
         st.caption(f"Pick up to {home.MAX_TILES} numbers for the top of this page. A removed tile only leaves this page: "
                    "the agents still raise the problem under Needs you.")
-        picked = st.multiselect("Your tiles", list(choices), default=home.get_tiles(S.conn), format_func=choices.get,
+        picked = st.multiselect("Your tiles", list(choices), default=home.get_tiles(S.conn, who()), format_func=choices.get,
                                 max_selections=home.MAX_TILES, key="tiles_pick", label_visibility="collapsed")
         c1, c2 = st.columns(2)
         if c1.button("Save", type="primary", key="tiles_save"):
-            home.set_tiles(S.conn, picked); S.persist(); st.rerun()
+            home.set_tiles(S.conn, picked, who()); S.persist(); st.rerun()
         if c2.button("Reset to default", key="tiles_reset"):
-            home.set_tiles(S.conn, None); S.persist(); st.session_state.pop("tiles_pick", None); st.rerun()
+            home.set_tiles(S.conn, None, who()); S.persist(); st.session_state.pop("tiles_pick", None); st.rerun()
 
 
 def page_control_tower():
@@ -265,7 +276,7 @@ def page_control_tower():
     head_l.markdown('<div class="ri-label">Your numbers</div>', unsafe_allow_html=True)
     with head_r:
         _edit_tiles()
-    st.markdown(_tiles_html(home.tiles(S.conn, S.agents)), unsafe_allow_html=True)
+    st.markdown(_tiles_html(home.tiles(S.conn, S.agents, who())), unsafe_allow_html=True)
 
     # 2. the story
     rev = _review(S.today, str(db.read(S.conn, "select count(*) n from fact_offers").iloc[0, 0])
@@ -295,9 +306,9 @@ def page_control_tower():
             st.caption(it["detail"])
             c1, c2, c3 = st.columns(3)
             if c1.button("Approve" if it["kind"] == "rec" else "Approve and send", key=f"ny_ok_{it['kind']}{it['id']}",
-                         type="primary", width="stretch"):
+                         type="primary", width="stretch", disabled=not allowed("approve")):
                 _decide_item(it, True)
-            if c2.button("Reject", key=f"ny_no_{it['kind']}{it['id']}", width="stretch"):
+            if c2.button("Reject", key=f"ny_no_{it['kind']}{it['id']}", width="stretch", disabled=not allowed("approve")):
                 _decide_item(it, False)
             if c3.button("Details", key=f"ny_d_{it['kind']}{it['id']}", width="stretch"):
                 go("Decisions")
@@ -359,12 +370,27 @@ def page_control_tower():
             m3.metric("Days of cover", f"{row['days_of_cover']:.0f}" if pd.notna(row["days_of_cover"]) else "-")
             st.caption(f"Challenges: {row['challenges']}")
 
+    # 5b. what we decided recently, and what it should do
+    from retail_intel.platform import ledger
+    try:
+        sm = ledger.summary(S.conn, 7)
+        if sm["approved"] or sm["due_next_7_days"]:
+            st.subheader("Last 7 days")
+            with st.container(border=True):
+                st.markdown(f"You approved **{sm['approved']} decisions**, expected to be worth about "
+                            f"**{fmt_value(sm['expected_inr'], 'inr')}**. {sm['due_next_7_days']} results can be judged "
+                            f"in the next 7 days" + (f"; {sm['improved']} of {sm['judged']} judged so far improved." if sm["judged"] else "."))
+                if st.button("See what we decided", key="ld_go"):
+                    go("Decisions")
+    except Exception:
+        pass
+
     # 6. the team at work
     st.subheader("The team at work")
     with st.container(border=True):
         c1, c2 = st.columns([3, 1.3])
         c1.caption(f"{len(cases.list_cases(S.conn, status='open'))} open hand-overs between agents")
-        if c2.button("Run agent routines", icon=":material/play_arrow:", key="ct_run"):
+        if c2.button("Run agent routines", icon=":material/play_arrow:", key="ct_run", disabled=not allowed("run_routines")):
             new = run_routines()
             st.success(f"{len(new)} new hand-overs and actions." if len(new) else "Nothing new: the team is up to date.")
         team_feed(5)
@@ -409,6 +435,9 @@ def page_ask():
         for role, text in st.session_state.chat:
             with st.chat_message(role, avatar=":material/person:" if role == "user" else ":material/insights:"):
                 st.markdown(text)
+        if not allowed("ask"):
+            st.info("Your role can read answers but not ask new questions. Ask your admin for the manager role.")
+            return
         typed = st.chat_input(f"Ask the {t.name}...")
         q = typed or q or st.session_state.pop("ask_prefill", None)
         if q:
@@ -494,18 +523,53 @@ def page_roles():
         go("Ask an agent", ask_agent=t.id)
 
 
+def decisions_review():
+    """What was approved in a period, the lift expected at the time, and whether the result can be judged yet."""
+    from retail_intel.platform import ledger
+    ledger.backfill(S.conn, S.client, S.agents)
+    days = st.segmented_control("Approved in the last", [7, 30, 90], default=7, format_func=lambda d: f"{d} days",
+                                key="dr_days") or 7
+    sm = ledger.summary(S.conn, days)
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Decisions approved", sm["approved"])
+    c2.metric("Expected effect", fmt_value(sm["expected_inr"], "inr"))
+    c3.metric("Results due next 7 days", sm["due_next_7_days"])
+    st.caption("Results take time: a PO lands weeks later, a markdown runs a month. Each decision is judged on its own "
+               "review date, against the KPI value on the day you approved it. All dates are data dates.")
+    rows = sm["rows"]
+    if rows.empty:
+        st.caption("Nothing approved in this period.")
+        return
+    for _, r in rows.iterrows():
+        tone = {"improved": ":green[Improved]", "worse": ":red[Worse]", "no change": ":gray[No change]"}.get(
+            r["status"], f":orange[{r['status'][:1].upper() + r['status'][1:]}]")
+        with st.container(border=True):
+            st.markdown(f"**{r['title']}**  \n{tone} · {agent_name(r['agent'])} · approved {str(r['approved_at'])[:10]}")
+            exp = fmt_value(r["expected_inr"], "inr") if pd.notna(r["expected_inr"]) else "-"
+            st.caption(f"Expected: {r['expected_text'][:220]} ({exp})")
+            if r["kpi"]:
+                base = fmt_value(r["baseline"], "inr" if "value" in r["kpi"] or "sales" in r["kpi"] or "cost" in r["kpi"] else "count") \
+                    if pd.notna(r["baseline"]) else "-"
+                now = fmt_value(r["now"], "inr" if "value" in r["kpi"] or "sales" in r["kpi"] or "cost" in r["kpi"] else "count") \
+                    if r["now"] is not None and pd.notna(r["now"]) else "-"
+                st.caption(f"Watching: {r['kpi_label']} · {base} on {r['data_as_of']} → {now} now · judge on {r['review_on']}")
+
+
 def page_decisions():
     page_header("Decisions", "What the agents recommend, what you decided, and what came of it. Findings explain "
                 "each issue in rupees and ask you what only you can know.")
     allr = recommendations_by_agent(S.conn, S.agents)
     waiting = ae.list_actions(S.conn, "proposed")
-    tab_appr, tab_wait, tab_cases, tab_sent, tab_all, tab_find = st.tabs(
-        [f"Approvals ({len(waiting)})", "Recommendations", "Hand-overs", "Sent", "All decisions", "Findings and questions"])
+    tab_appr, tab_wait, tab_review, tab_cases, tab_sent, tab_all, tab_find = st.tabs(
+        [f"Approvals ({len(waiting)})", "Recommendations", "What we decided", "Hand-overs", "Sent", "All decisions",
+         "Findings and questions"])
+    with tab_review:
+        decisions_review()
     with tab_appr:
         st.caption("Emails, hand-offs to departments, draft PO files and vendor notes the agents prepared. Nothing "
                    "leaves until you approve. Without an email account set up, approved emails go to the outbox (Sent tab).")
         c1, _ = st.columns([1.4, 3])
-        if c1.button("Run agent routines now", icon=":material/play_arrow:", key="dec_run"):
+        if c1.button("Run agent routines now", icon=":material/play_arrow:", key="dec_run", disabled=not allowed("run_routines")):
             new = run_routines()
             st.success(f"{len(new)} new hand-overs and actions." if len(new) else "Nothing new.")
             st.rerun()
@@ -542,7 +606,7 @@ def page_decisions():
                         st.success(f"Your answer: {row['answer']}")
                     else:
                         ans = st.text_input("Your answer", key=f"a_{r['id']}")
-                        if st.button("Save answer", key=f"b_{r['id']}") and ans.strip():
+                        if st.button("Save answer", key=f"b_{r['id']}", disabled=not allowed("answer")) and ans.strip():
                             answer_question(S.conn, r["id"], ans.strip()); S.persist(); st.rerun()
 
 
@@ -586,10 +650,94 @@ def page_trends():
 
 
 # ------------------------------------------------------------------------------------------------ Admin
+def people_and_access():
+    """Members of this company, their roles, and how sign-in is set up."""
+    from retail_intel.platform import access
+    mode_text = {"sso": "Google sign-in: only the people below (and ADMIN_EMAILS) can enter.",
+                 "password": "Shared app password: everyone with the password is one 'shared login' "
+                             f"({access.shared_user()['role']}). Set up Google sign-in to name each person.",
+                 "open": "Open demo: anyone with the link is an admin. Set APP_PASSWORD or Google sign-in in Secrets."}
+    st.markdown(f"**Sign-in:** {mode_text.get(getattr(S, 'auth_mode', 'open'), '')}  \n**You:** {who()} ({S.user['role'] if getattr(S, 'user', None) else '-'})")
+    table(pd.DataFrame([dict(role=r, can=", ".join(access.PERMISSIONS[p] for p in ps if p != "view"), meaning=access.ROLE_HELP[r])
+                        for r, ps in access.ROLES.items()]))
+    m = access.members(S.conn)
+    if len(m):
+        table(m.assign(active=m["active"].map({1: "yes", 0: "no"})))
+    if not allowed("manage_members"):
+        st.caption("Only admins can add people or change roles.")
+        return
+    with st.form("member_add", clear_on_submit=True):
+        c1, c2, c3 = st.columns([2, 1.4, 1])
+        email = c1.text_input("Email")
+        name = c2.text_input("Name")
+        role = c3.selectbox("Role", list(access.ROLES), index=1)
+        if st.form_submit_button("Add or update", type="primary"):
+            try:
+                access.add_member(S.conn, email, role, name, by=who()); S.persist(); st.success("Saved."); st.rerun()
+            except ValueError as e:
+                st.error(str(e))
+    if len(m):
+        c1, c2 = st.columns([2, 1])
+        pick = c1.selectbox("Remove access for", list(m[m["active"] == 1]["email"]), key="mem_off")
+        if c2.button("Remove access", key="mem_off_b") and pick:
+            try:
+                access.set_active(S.conn, pick, False, by=who()); S.persist(); st.rerun()
+            except ValueError as e:
+                st.error(str(e))
+
+
+def schedule_settings():
+    """When the agents run on their own."""
+    from datetime import datetime, timezone
+
+    from retail_intel.platform import scheduler as sc
+    s = sc.get(S.conn, S.client)
+    now = datetime.now(timezone.utc)
+    nxt = sc.next_slot(s, now)
+    st.markdown(f"**Now:** {sc.describe(s)}" + (f"  \nNext run: {nxt.strftime('%a %d %b, %H:%M')}" if nxt and s["enabled"] else ""))
+    st.caption("A run checks outcomes and runs the agent routines: hand-overs between agents and actions prepared for "
+               "your approval. Nothing reaches anyone outside without approval. Runs happen even when nobody has the "
+               "app open, once the GitHub schedule is switched on (see the setup guide).")
+    with st.form("sched"):
+        on = st.toggle("Run on a schedule", value=s["enabled"])
+        mode = st.radio("How", ["times", "every"], index=["times", "every"].index(s["mode"]), horizontal=True,
+                        format_func=lambda m: "At set times of day" if m == "times" else "Every few hours")
+        times = st.text_input("Times of day (24-hour, comma separated)", ", ".join(s["times"]))
+        c1, c2, c3 = st.columns(3)
+        every = c1.number_input("Every (hours)", 1, 24, int(s["every_hours"]))
+        ws = c2.text_input("From", s["window_start"])
+        we = c3.text_input("Until", s["window_end"])
+        days = st.multiselect("Days", sc.DAYS, default=s["days"], format_func=str.title)
+        mail = st.toggle("Email me a short summary after a run that finds something new", value=s["email_summary"])
+        if st.form_submit_button("Save schedule", type="primary", disabled=not allowed("edit_schedule")):
+            try:
+                sc.save(S.conn, dict(enabled=on, mode=mode, times=times.split(","), every_hours=every, window_start=ws,
+                                     window_end=we, days=days, tz=s["tz"], email_summary=mail))
+                S.persist()
+                st.success("Saved.")
+                st.rerun()
+            except ValueError as e:
+                st.error(str(e))
+    c1, _ = st.columns([1.3, 3])
+    if c1.button("Run now", icon=":material/play_arrow:", key="sched_run", disabled=not allowed("run_routines")):
+        out = sc.run_routine(S.conn, S.client, S.agents, "manual", "app")
+        S.persist()
+        st.success(f"{out['new_items']} new items." if out["new_items"] else "Nothing new: the team is up to date.")
+    r = sc.runs(S.conn)
+    if len(r):
+        st.markdown("**Recent runs**")
+        table(r.rename(columns={"ts": "when (UTC)", "new_items": "new"})[["when (UTC)", "trigger", "source", "new", "summary"]])
+
+
 def page_setup():
     page_header("Agents and data", "Which agents run and what data they need, the rules behind every number, "
                 "and whether the data can be trusted.")
-    tab_agents, tab_defs, tab_health = st.tabs(["Agent catalog", "Definitions", "Data health"])
+    tab_agents, tab_sched, tab_people, tab_defs, tab_health = st.tabs(
+        ["Agent catalog", "Schedule", "People and access", "Definitions", "Data health"])
+    with tab_people:
+        people_and_access()
+    with tab_sched:
+        schedule_settings()
     with tab_agents:
         have = available_streams(S.client)
         rows = []
@@ -615,22 +763,20 @@ def page_setup():
         c1, c2 = st.columns(2, gap="medium")
         with c1.container(border=True):
             card_title("Sign off")
-            who = st.text_input("Your name", key="so_who")
+            st.caption(f"Signed as {who()}")
             pick = st.selectbox("Rule or definition", list(reg["name"]), key="so_pick")
-            if st.button("Sign off", type="primary"):
+            if st.button("Sign off", type="primary", disabled=not allowed("edit_rules")):
                 try:
-                    sign_off(S.conn, pick, who); S.persist(); st.success(f"Signed off: {pick}"); st.rerun()
+                    sign_off(S.conn, pick, who()); S.persist(); st.success(f"Signed off: {pick}"); st.rerun()
                 except ValueError as e:
                     st.error(str(e))
         with c2.container(border=True):
             card_title("Change a rule", "Logged with your name")
             key = st.selectbox("Rule", list(RULES), format_func=lambda k: RULES[k][0], key="cr_key")
             val = st.number_input(f"New value ({RULES[key][1]})", value=float(context(S.conn)[key]), key="cr_val")
-            if st.button("Save rule"):
-                if not st.session_state.get("so_who", "").strip():
-                    st.error("Enter your name in the sign-off box first.")
-                else:
-                    change_rule(S.conn, key, val, st.session_state["so_who"]); S.persist()
+            if st.button("Save rule", disabled=not allowed("edit_rules")):
+                if True:
+                    change_rule(S.conn, key, val, who()); S.persist()
                     st.success("Saved. Dashboards use it now; findings and order checks from the next daily refresh.")
         if db.table_exists(S.conn, "rule_changes"):
             ch = db.read(S.conn, "select * from rule_changes order by changed_at desc")
@@ -651,6 +797,9 @@ def page_setup():
 
 def page_usage():
     page_header("Usage and history", "Every conversation, what people ask most, and what the AI costs.")
+    if not allowed("see_costs"):
+        st.info("Usage and AI spend are visible to approvers and admins.")
+        return
     tab_conv, tab_q, tab_spend = st.tabs(["Conversations", "Questions asked", "Spend"])
     with tab_conv:
         _conversations()

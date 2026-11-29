@@ -1,0 +1,123 @@
+# Sign-in, schedule, decisions review, email: how they work and how to switch them on
+
+## 1. Sign-in and roles
+
+**Model.** A company (one client setup) has members. Each member has one role. The screens check permissions, never
+role names, so roles can change without touching the screens.
+
+| Role | Can |
+|---|---|
+| viewer | see everything, change nothing |
+| manager | ask agents, answer their questions, run routines |
+| approver | manager + approve or reject recommendations and actions, see AI spend |
+| admin | everything, incl. business rules, the schedule and people |
+
+**Sign-in modes**, picked automatically from what is in Secrets, strongest first:
+- **Google sign-in** (`[auth]` block): each person signs in with their own Google account; only members and
+  `ADMIN_EMAILS` get in. We never see or store passwords.
+- **App password** (`APP_PASSWORD`): one shared password, everyone is "shared login" with `APP_PASSWORD_ROLE`
+  (default approver). Interim protection.
+- **Open demo** (nothing set): anyone with the link is admin; the side bar says so.
+
+Every approval, rejection, rule change and sign-off is stored with the person's email. Members are saved in Supabase
+with the rest of the history. Each person keeps their own six tiles on Today.
+
+Later, without redesign: Microsoft sign-in (same `[auth]` block, different provider), approval limits by amount,
+department-scoped approvers, several companies in one deployment (rows are already keyed by company).
+
+### Switch on the app password (2 minutes)
+1. share.streamlit.io, your app, **Manage app**, the three dots, **Settings**, **Secrets**.
+2. Add near the top (above any line that starts with `[`):
+   ```
+   APP_PASSWORD = "choose-a-long-password"
+   APP_PASSWORD_ROLE = "approver"
+   ```
+3. Save. The app restarts and asks for the password.
+
+### Switch on Google sign-in (about 15 minutes)
+1. Go to console.cloud.google.com, create a project (e.g. "Retail Intelligence").
+2. **APIs and Services, OAuth consent screen**: External, app name, your email as support and developer contact.
+   Add yourself under Test users (or publish the app later).
+3. **Credentials, Create credentials, OAuth client ID**, type **Web application**.
+   Authorised redirect URI: `https://retail-intelligence-ai-mtf3t4kwzzd3l57fpbaappn.streamlit.app/oauth2callback`
+4. Copy the client ID and client secret.
+5. In Streamlit Secrets: put `ADMIN_EMAILS` with the other plain keys at the top, and the `[auth]` block at the
+   **very end** (everything below a `[...]` line belongs to that block):
+   ```
+   ADMIN_EMAILS = "your.email@gmail.com"
+
+   [auth]
+   redirect_uri = "https://retail-intelligence-ai-mtf3t4kwzzd3l57fpbaappn.streamlit.app/oauth2callback"
+   cookie_secret = "any-long-random-text-at-least-32-characters"
+   client_id = "paste client ID"
+   client_secret = "paste client secret"
+   server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
+   ```
+6. Save, open the app, **Sign in with Google**. Add colleagues in **Agents and data, People and access**.
+
+## 2. Agents on a schedule
+
+Set it in **Agents and data, Schedule**: fixed times of day (e.g. 07:30, 13:30, 19:30), or every N hours inside a
+window (e.g. every 3 hours, 08:00 to 20:00), on chosen weekdays, India time. Optional: email the owner a short summary
+after a run that finds something new.
+
+A run checks outcomes and runs the routines (hand-overs, actions prepared for approval). It never sends anything
+outside on its own.
+
+Two things trigger runs:
+- **GitHub Actions** wakes every 15 minutes and runs the agents only when a scheduled time has passed. This works even
+  when nobody has the app open. It shares state with the app through Supabase.
+- **The app** catches up when someone opens it, and picks up runs GitHub did while it slept.
+
+### Switch on the GitHub schedule (5 minutes)
+1. github.com/Sanjaykkukreja/retail-intelligence-ai, **Settings**, **Secrets and variables**, **Actions**,
+   **New repository secret**.
+2. Name `SUPABASE_DB_URL`, value: the same string as in Streamlit Secrets (no brackets). Save.
+3. Optional, for the owner summary email: add `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`,
+   `DEMO_EMAIL_TO` with the same values as in Streamlit.
+4. **Actions** tab, **Agent schedule**, **Run workflow**, tick "Run the agents now", **Run**. After about 2 minutes it
+   shows a green tick.
+5. In the app: **Agents and data, Schedule, Recent runs** shows a run with source "scheduler".
+
+Notes: GitHub may start scheduled runs 5 to 20 minutes late. On a public repo GitHub pauses scheduled runs after 60
+days without a commit; one click on the Actions tab turns them back on.
+
+## 3. What we decided (decisions review)
+
+Results take time, so the app does not pretend to measure on day one. At approval it records the KPI the decision
+should move, its value that day, the expected effect in rupees, and a review date:
+
+| Decision | Watches | Judged after |
+|---|---|---|
+| Call out unapproved discounts | margin lost to unapproved discounts | 7 days |
+| Markdown on aged stock | aged stock at cost | 30 days |
+| Draft PO file | sales lost to stockouts | 21 days |
+| Vendor note on a late PO | overdue POs | 5 days |
+| Dispatch stuck orders (hand-off) | value of paid orders not dispatched | 3 days |
+| Reply to complaints | tickets past the reply promise | 3 days |
+| Stockout / expiry / leakage recommendations | the matching KPI | 14 / 30 / 7 days |
+
+**Decisions, What we decided**: pick the last 7, 30 or 90 days and see the number approved, the expected effect,
+results due in the next 7 days, and for each decision: waiting for new data, too early (judge on a date), improved,
+no change (within 5%) or worse. **Today** shows the last 7 days in one line.
+
+All dates are data dates. The demo data stops on 23 Nov, so in the demo every decision honestly shows "waiting for
+new data". With a live data feed the verdicts fill in by themselves.
+
+## 4. Real emails
+
+Without an email account, approved emails go to the outbox (Decisions, Sent). To send real email from Gmail:
+1. Your Google account needs 2-Step Verification (myaccount.google.com, Security).
+2. Go to myaccount.google.com/apppasswords, create one called "Retail Intelligence", copy the 16 letters.
+3. Streamlit Secrets, plain keys at the top:
+   ```
+   SMTP_HOST = "smtp.gmail.com"
+   SMTP_PORT = "587"
+   SMTP_USER = "your.email@gmail.com"
+   SMTP_PASSWORD = "the 16 letters, no spaces"
+   SMTP_FROM = "your.email@gmail.com"
+   DEMO_EMAIL_TO = "your.email@gmail.com"
+   ```
+4. The demo directory uses made-up `.example` addresses, so `DEMO_EMAIL_TO` sends every demo email to you instead,
+   marked "[DEMO for ...]". Remove it when a real client's directory has real addresses.
+5. Test: approve any action, then open Decisions, Sent. It should say "emailed (demo redirect)", and the email arrives.

@@ -29,6 +29,13 @@ h3 { font-size: 1.05rem !important; font-weight: 600 !important; }
 p, li { color: {text}; }
 [data-testid="stCaptionContainer"], .stCaption { color: {muted} !important; }
 
+/* brand bar at the top of every page */
+.ri-top { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:0 0 14px; margin:-0.6rem 0 0.4rem;
+  border-bottom:1px solid {border}; }
+.ri-top-name { font-size:1.2rem; font-weight:700; letter-spacing:-0.02em; color:{text}; }
+.ri-top-client { font-size:.8rem; color:{muted}; border:1px solid {border}; border-radius:999px; padding:2px 10px; }
+.ri-top-user { font-size:.8rem; color:{muted}; margin-left:auto; }
+
 /* sidebar */
 [data-testid="stSidebar"] { background: {sidebar}; border-right: 1px solid {border}; }
 [data-testid="stSidebarNav"] a span { font-size: 0.92rem; }
@@ -129,8 +136,20 @@ def severity_label(sev: str) -> str:
 
 
 def sidebar_brand(client_name: str, note: str, logo: str, icon: str) -> None:
-    """Wordmark above the menu (st.logo), and the client and data status below it."""
-    st.logo(logo, size="large", icon_image=icon)
+    """The short mark in the side bar (the full name lives at the top of the page, where it has room)."""
+    st.logo(icon, size="large", icon_image=icon)
     st.sidebar.markdown(f'<div class="ri-client" style="margin-top:0.6rem"><b>{esc(client_name)}</b></div>',
                         unsafe_allow_html=True)
     st.sidebar.caption(note)
+
+
+MARK = ('<svg width="30" height="30" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="9" '
+        'fill="#141413"/><rect x="8.5" y="18" width="4.5" height="10" rx="2" fill="#E8590C"/><rect x="15.75" y="12" '
+        'width="4.5" height="16" rx="2" fill="#E8590C"/><rect x="23" y="6" width="4.5" height="22" rx="2" fill="#E8590C"/></svg>')
+
+
+def top_brand(client_name: str, user: str = "") -> None:
+    """Full name at the top of every page: mark, Retail Intelligence, and the company (and who is signed in)."""
+    who = f'<span class="ri-top-user">{esc(user)}</span>' if user else ""
+    st.markdown(f'<div class="ri-top">{MARK}<span class="ri-top-name">Retail <span style="color:#E8590C">Intelligence'
+                f'</span></span><span class="ri-top-client">{esc(client_name)}</span>{who}</div>', unsafe_allow_html=True)

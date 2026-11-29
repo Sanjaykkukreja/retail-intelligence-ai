@@ -37,6 +37,9 @@ STATE_TABLES = {
     "case_events": "append",
     "offers_app": "append",
     "ui_prefs": "replace",
+    "decisions_ledger": "replace",
+    "routine_runs": "append",
+    "members": "replace",
 }
 
 SCHEMA = """create table if not exists ria_state (
@@ -153,6 +156,13 @@ class StateStore:
                 self._marks[t] = conn.execute(f'select coalesce(max(rowid), 0) from "{t}"').fetchone()[0]
         return restored
 
+    def latest(self, table: str, field: str = "ts") -> str | None:
+        """Newest value of a row field in the permanent store (e.g. the last scheduled run), cheap to ask."""
+        def work(cur):
+            cur.execute("select max(row->>%s) from ria_state where client = %s and tbl = %s", (field, self.client, table))
+            return cur.fetchone()[0]
+        return self._run(work)
+
     def spend(self) -> list[tuple]:
         """Total AI cost and questions per client straight from the permanent store (for a cross-client view)."""
         def work(cur):
@@ -168,6 +178,11 @@ def _ensure_local_tables(conn) -> None:
     from ..agent.memory import ensure as ensure_messages
     from . import action_engine, cases, home
     home._ensure_prefs(conn)
+    from . import ledger, scheduler
+    ledger.ensure(conn)
+    scheduler.ensure(conn)
+    from . import access
+    access.ensure(conn)
     ensure_recs(conn)
     ensure_messages(conn)
     action_engine.ensure(conn)

@@ -29,7 +29,7 @@ from . import db
 from .config import DB_PATH, SOURCE_DIR, TRUTH_DIR
 
 COMMANDS = ["generate", "pipeline", "daily", "all", "brief", "questions", "answer", "recs", "approve", "reject", "done",
-            "review-queue", "agents", "ask", "chat", "eval"]
+            "review-queue", "agents", "ask", "chat", "eval", "tick", "run-routines"]
 
 
 def _agent(agent_id: str | None = None):
@@ -54,6 +54,51 @@ def _print_result(r) -> None:
           f"{r.usage.total_input_tokens}+{r.usage.output_tokens} tokens ({r.usage.cache_read_tokens} cached) in "
           f"{r.usage.calls} model calls{cost} | {r.latency_s}s"
           + ("" if r.grounded in (None, True) else " | UNGROUNDED FIGURES FLAGGED") + "]")
+
+
+def _tick(force: bool = False) -> int:
+    """Scheduled run (GitHub Actions every 15 minutes, or any cron): restore shared state from Supabase, run the agent
+    routine only if a scheduled time has passed (or always with run-routines), save state back. Data is rebuilt
+    only when a run is due, so idle ticks take seconds."""
+    from datetime import datetime, timezone
+
+    from .platform import scheduler
+    from .platform.catalog import active_agents, load_client
+    from .platform.state import StateStore
+    client = load_client()
+    conn = db.connect(DB_PATH)
+    store = StateStore.from_env(client.id)
+    if store:
+        store.ensure()
+        store.restore(conn)
+    else:
+        print("No SUPABASE_DB_URL: running on local state only (the app will not see this run).")
+    now = datetime.now(timezone.utc)
+    s = scheduler.get(conn, client)
+    slot = None if force else scheduler.due(conn, s, now)
+    if not force and slot is None:
+        nxt = scheduler.next_slot(s, now)
+        print(f"Not due. {scheduler.describe(s)} Next: {nxt.isoformat() if nxt else 'none'}")
+        return 0
+    if not db.table_exists(conn, "fact_order_line"):                # fresh runner: build the data first
+        from pathlib import Path
+
+        from .pipeline import run_pipeline
+        if not (Path(SOURCE_DIR) / "billing" / "billing_invoices.csv").exists():
+            from .synth.generate import generate
+            generate(SOURCE_DIR, TRUTH_DIR)                          # demo client; a real client pulls from connectors
+        r = run_pipeline()
+        if r["status"] != "ok":
+            print("Data check stopped the run:\n", r["blockers"].to_string(index=False))
+            return 1
+        conn = db.connect(DB_PATH)
+    out = scheduler.run_routine(conn, client, active_agents(client), "manual" if force else "schedule", "scheduler",
+                                slot, now=now)
+    if store:
+        print("Saved:", store.save(conn))
+    print(f"Ran ({'forced' if force else 'slot ' + slot.isoformat()}): {out['new_items']} new items. {out['summary'][:500]}"
+          + (f" Owner email: {out['emailed']}" if out["emailed"] else ""))
+    return 0
 
 
 def main(argv=None) -> int:
@@ -131,6 +176,8 @@ def main(argv=None) -> int:
             r = agent.ask(q, session)
             session = r.session_id
             print(f"\n{agent.template.name if agent.template else 'Analyst'}:"); _print_result(r)
+    if ns.command in ("tick", "run-routines"):
+        return _tick(force=ns.command == "run-routines")
     if ns.command == "eval":
         from .agent.models import make_model
         from .eval.run_eval import run_eval

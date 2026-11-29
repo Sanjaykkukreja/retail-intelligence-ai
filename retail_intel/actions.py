@@ -27,6 +27,8 @@ def _now() -> str:
 
 def ensure(conn) -> None:
     conn.execute(SCHEMA)
+    if "decided_by" not in {r[1] for r in conn.execute("pragma table_info(recommendations)")}:
+        conn.execute("alter table recommendations add column decided_by text")    # who decided (audit trail)
     conn.commit()
 
 
@@ -64,7 +66,7 @@ def list_recommendations(conn, status: str | None = None) -> pd.DataFrame:
     return df
 
 
-def decide(conn, rec_id: int, approve: bool, note: str = "") -> dict:
+def decide(conn, rec_id: int, approve: bool, note: str = "", by: str = "") -> dict:
     ensure(conn)
     row = conn.execute("select status from recommendations where id=?", (rec_id,)).fetchone()
     if row is None:
@@ -72,8 +74,12 @@ def decide(conn, rec_id: int, approve: bool, note: str = "") -> dict:
     if row[0] != "proposed":
         raise ValueError(f"recommendation #{rec_id} is already {row[0]}")
     new = "approved" if approve else "rejected"
-    conn.execute("update recommendations set status=?, decided_at=?, decision_note=? where id=?", (new, _now(), note, rec_id))
+    conn.execute("update recommendations set status=?, decided_at=?, decision_note=?, decided_by=? where id=?",
+                 (new, _now(), note, by or "owner", rec_id))
     conn.commit()
+    if approve:                                   # what we expect it to do, and when to judge it
+        from .platform.ledger import record_safely
+        record_safely(conn, "rec", rec_id)
     return dict(id=rec_id, status=new)
 
 

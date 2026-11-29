@@ -33,7 +33,7 @@ from retail_intel.platform.registry import load_plugins
 from retail_intel.platform.state import StateStore, diagnose_connection, explain_connection_error
 
 import views
-from style import apply_style, sidebar_brand
+from style import apply_style, sidebar_brand, top_brand
 
 st.set_page_config(page_title="Retail Intelligence", page_icon=":material/insights:", layout="wide")
 apply_style()
@@ -42,7 +42,8 @@ apply_style()
 try:
     for _k in ("ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_ROUTER_MODEL", "AGENT_PROVIDER", "OPENAI_API_KEY",
                "OPENAI_MODEL", "CLIENT_CONFIG_TOML", "SUPABASE_DB_URL",
-               "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "DEMO_EMAIL_TO"):
+               "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "DEMO_EMAIL_TO",
+               "APP_PASSWORD", "APP_PASSWORD_ROLE", "ADMIN_EMAILS"):
         if _k in st.secrets:
             os.environ[_k] = str(st.secrets[_k])        # always take the latest value from Secrets
 except Exception:  # no secrets configured (e.g. on a laptop) - fine
@@ -122,6 +123,12 @@ def persist():
         st.warning(f"Not saved to the history store this time ({type(e).__name__}). It will be sent with the next change.")
 
 
+# The door: nobody gets past this line without signing in (or the app password), unless it is the open demo.
+from gate import sign_in
+from retail_intel.platform import access
+user, auth_mode = sign_in(conn, client.name)
+
+
 @st.cache_data(show_spinner="Building today's briefing...")
 def _briefing(version: str) -> dict:
     c = db.connect(DB_PATH)
@@ -151,7 +158,38 @@ PAGES = {
     "Usage and history": st.Page(views.page_usage, title="Usage and history", icon=":material/history:", url_path="usage"),
 }
 views.S.__dict__.update(conn=conn, today=as_of(conn), client=client, templates=templates, agents=agents, by_id=by_id,
-                        persist=persist, briefing=lambda: _briefing(version), db_path=str(DB_PATH), pages=PAGES)
+                        persist=persist, briefing=lambda: _briefing(version), db_path=str(DB_PATH), pages=PAGES,
+                        user=user, auth_mode=auth_mode, can=lambda perm: access.can(user, perm))
+
+# Scheduled runs. GitHub Actions may have run the agents while this app slept: pick those runs up (checked at most
+# every 2 minutes), then catch up on any scheduled time that has passed with nobody running it.
+from retail_intel.platform import scheduler
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _remote_last_run(_key: str):
+    try:
+        return store.latest("routine_runs") if store else None
+    except Exception:
+        return None
+
+
+if store is not None:
+    _remote = _remote_last_run(client.id)
+    scheduler.ensure(conn)
+    _local = conn.execute("select max(ts) from routine_runs").fetchone()[0]
+    if _remote and (_local is None or _remote > _local):
+        try:
+            store.restore(conn)
+            from retail_intel.core.build_ops import build_commercial
+            build_commercial(conn)
+        except Exception:
+            pass
+try:
+    if scheduler.tick(conn, client, agents, source="app"):
+        persist()
+except Exception as _e:                          # the schedule must never stop the app opening
+    st.sidebar.caption(f"Scheduled run skipped ({type(_e).__name__}).")
 
 if store is None and _url:                      # a history store is configured but not working: help find out why
     with st.sidebar.expander("Check history connection"):
@@ -169,6 +207,11 @@ if store is None and _url:                      # a history store is configured 
                 st.caption(detail[:300])
 sidebar_brand(client.name, f"Data through {views.S.today} · {len(agents)} agents  \n{store_note}",
               str(HERE / "logo.svg"), str(HERE / "logo_icon.svg"))
+top_brand(client.name, f"{user.get('name') or user['email']} · {user['role']}")
+if auth_mode == "open":
+    st.sidebar.warning("Open demo: anyone with the link can approve. Set APP_PASSWORD or Google sign-in in Secrets.")
+elif auth_mode == "sso":
+    st.sidebar.button("Sign out", on_click=st.logout, key="signout")
 nav = st.navigation({
     "Overview": [PAGES["Control tower"], PAGES["Ask an agent"]],
     "Work": [PAGES["Role dashboards"], PAGES["Decisions"], PAGES["Trends and stock"]],

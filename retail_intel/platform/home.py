@@ -25,25 +25,31 @@ def _ensure_prefs(conn) -> None:
     conn.execute("create table if not exists ui_prefs (key text primary key, value text)")
 
 
-def get_tiles(conn) -> list[str]:
+def _tile_key(user: str = "") -> str:
+    return f"tiles:{user}" if user else "tiles"
+
+
+def get_tiles(conn, user: str = "") -> list[str]:
+    """Each person's own tiles; someone who has not chosen sees the company's (or the default six)."""
     load_plugins()
     _ensure_prefs(conn)
-    r = conn.execute("select value from ui_prefs where key = 'tiles'").fetchone()
+    r = (conn.execute("select value from ui_prefs where key = ?", (_tile_key(user),)).fetchone()
+         or conn.execute("select value from ui_prefs where key = 'tiles'").fetchone())
     names = json.loads(r[0]) if r else DEFAULT_TILES
     return [n for n in names if n in KPIS.names()][:MAX_TILES] or DEFAULT_TILES
 
 
-def set_tiles(conn, names: list[str] | None) -> list[str]:
+def set_tiles(conn, names: list[str] | None, user: str = "") -> list[str]:
     """Save the owner's tiles (None = back to the default six). Unknown KPIs are dropped; at most six."""
     load_plugins()
     _ensure_prefs(conn)
     if names is None:
-        conn.execute("delete from ui_prefs where key = 'tiles'")
+        conn.execute("delete from ui_prefs where key = ?", (_tile_key(user),))
     else:
         names = list(dict.fromkeys(n for n in names if n in KPIS.names()))[:MAX_TILES]
-        conn.execute("insert or replace into ui_prefs values ('tiles', ?)", (json.dumps(names),))
+        conn.execute("insert or replace into ui_prefs values (?, ?)", (_tile_key(user), json.dumps(names)))
     conn.commit()
-    return get_tiles(conn)
+    return get_tiles(conn, user)
 
 
 def tile_owner(name: str, agents) -> str:
@@ -56,12 +62,12 @@ def tile_owner(name: str, agents) -> str:
     return ""
 
 
-def tiles(conn, agents) -> list[dict]:
+def tiles(conn, agents, user: str = "") -> list[dict]:
     """Each tile: label, value text, a one-line 'so what' note and its tone (good / bad / '')."""
     from ..metrics.common import context
     target = float(context(conn).get("monthly_margin_target_pct", 55))
     out = []
-    for k in kpi_values(conn, get_tiles(conn)):
+    for k in kpi_values(conn, get_tiles(conn, user)):
         v, note, tone = k["value"], tile_owner(k["name"], agents), ""
         if v is not None and k["name"] == "mtd_margin_pct":
             gap = float(v) - target

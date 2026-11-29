@@ -1,0 +1,59 @@
+# Runs the agents on the schedule you set in the app (Agents and data > Schedule).
+# GitHub wakes this every 15 minutes; it does real work only when one of your scheduled times has passed.
+# Needs one repository secret: SUPABASE_DB_URL (Settings > Secrets and variables > Actions).
+# Optional secrets: SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_FROM, DEMO_EMAIL_TO (owner summary email),
+# CLIENT_CONFIG_TOML (a real client's private settings).
+name: Agent schedule
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Run the agents now, whatever the schedule"
+        type: boolean
+        default: false
+
+concurrency:
+  group: agent-schedule
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: pip install "pandas>=2.0" "numpy>=1.26" "psycopg[binary]>=3.1"
+      - name: Check the secret is set
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "SUPABASE_DB_URL is not set as a repository secret, so the app cannot see scheduled runs. Skipping."
+            exit 0
+          fi
+      - name: Tick
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+          DEMO_EMAIL_TO: ${{ secrets.DEMO_EMAIL_TO }}
+          CLIENT_CONFIG_TOML: ${{ secrets.CLIENT_CONFIG_TOML }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then exit 0; fi
+          if [ -z "$CLIENT_CONFIG_TOML" ]; then unset CLIENT_CONFIG_TOML; fi
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            python -m retail_intel run-routines
+          else
+            python -m retail_intel tick
+          fi

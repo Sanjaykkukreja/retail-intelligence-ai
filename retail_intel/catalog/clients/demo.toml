@@ -103,3 +103,16 @@ name = "Diwali sale 2026"
 start = 2026-11-01
 end = 2026-11-10
 kind = "festive"
+
+# When the agents run on their own. Editable in the app (Agents and data > Schedule); this is the starting value.
+# mode "times": fixed times of day; mode "every": every N hours between window_start and window_end.
+[schedule]
+enabled = true
+mode = "times"
+times = ["07:30", "13:30", "19:30"]
+every_hours = 4
+window_start = "07:00"
+window_end = "21:00"
+days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+tz = "Asia/Kolkata"
+email_summary = false

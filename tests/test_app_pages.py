@@ -24,6 +24,8 @@ for case in json.loads(sys.argv[2]):
         res = "ran"
     except st._Switch:
         res = "jumped"
+    except st._Stop:
+        res = "stopped"
     except Exception as e:
         res = f"error {type(e).__name__}: {e}"
     ran = [x[1][0] for x in st.LOG if x[0] == "RUN"]
@@ -35,8 +37,9 @@ print("RESULT" + json.dumps(out))
 '''
 
 
-def run_cases(db_path, cases):
-    env = {**os.environ, "RI_DB_PATH": str(db_path), "ANTHROPIC_API_KEY": "", "SUPABASE_DB_URL": ""}
+def run_cases(db_path, cases, **extra_env):
+    env = {**os.environ, "RI_DB_PATH": str(db_path), "ANTHROPIC_API_KEY": "", "SUPABASE_DB_URL": "", "APP_PASSWORD": "",
+           **extra_env}
     r = subprocess.run([sys.executable, "-c", DRIVER, str(STUB), json.dumps(cases)], cwd=ROOT, env=env,
                        capture_output=True, text=True, timeout=600)
     line = next((l for l in r.stdout.splitlines() if l.startswith("RESULT")), None)
@@ -77,3 +80,13 @@ def test_every_page_runs_and_buttons_land_right(world, tmp_path):
     decisions, care = out[n + 4], out[n + 5]
     assert sum(":orange[Waiting]" in e for e in decisions["expanders"]) >= 5           # actions waiting for approval
     assert any("Replenishment planner → Customer care lead" in e for e in care["expanders"])   # the hand-over arrived
+
+
+def test_a_password_keeps_strangers_out(world, tmp_path):
+    """With APP_PASSWORD set, a visitor without the password sees only the door: no page runs."""
+    db_path = tmp_path / "gate.db"
+    shutil.copy(world["db_path"], db_path)
+    out = run_cases(db_path, [dict(state={"_test_page": "Today"}),
+                              dict(state={"_test_page": "Today", "_gate_ok": True})], APP_PASSWORD="glow-2026")
+    assert out[0]["res"] == "stopped" and out[0]["ran"] == []
+    assert out[1]["res"] == "ran" and out[1]["ran"] == ["Today"]
