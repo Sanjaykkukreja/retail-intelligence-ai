@@ -69,7 +69,7 @@ def tile_target(name: str, agents, here: str | None = None, label: str = "") -> 
     """Where a tile leads, and the link text. Issue counts open the waiting issues (for this role on a role page);
     a number owned by another role opens that role; a role's own number opens a question to its agent."""
     if name in ISSUE_TILES:
-        state = {"iss_view": "Waiting for you", "iss_role": "All roles"}
+        state = {"iss_view": "Open", "iss_role": "All roles"}
         here_t = next((t for t in agents if t.id == here), None)
         if here_t is not None and "*" not in here_t.finding_types:
             state["iss_role"] = here
@@ -175,14 +175,15 @@ def story(conn, client, agents, review: dict | None = None) -> dict:
         seg += [(". ", "")]
     from . import issues
     _all = issues.list_issues(conn, agents)
-    waiting = list(_all[_all["status"] == "waiting for you"]["key"]) if len(_all) else []
-    team = _safe(lambda: cases.history(conn, limit=200), pd.DataFrame())
+    waiting = list(_all[_all["status"] == "open"]["key"]) if len(_all) else []
+    due = int(_all["reminder_due"].astype(bool).sum()) if len(_all) else 0
+    crit = int((_all["status"].eq("open") & _all["critical"]).sum()) if len(_all) else 0
     if waiting:
         seg += [(f"{len(waiting)} issue{'s' if len(waiting) != 1 else ''}", "accent"),
-                (" need your decision" if len(waiting) != 1 else " needs your decision", "")]
-        seg += [(f"; the team logged {len(team)} hand-over steps." if len(team) else ".", "")]
+                (" need action" if len(waiting) != 1 else " needs action", ""),
+                ((f", {crit} critical" if crit else "") + (f"; {due} reminder{'s' if due != 1 else ''} due." if due else "."), "")]
     else:
-        seg += [("Nothing is waiting for you.", "good")]
+        seg += [("Nothing is open." + (f" {due} reminder(s) due." if due else ""), "good")]
     follow.append(("What should I focus on this week?", "chief_of_staff"))
     return dict(segments=seg, follow_ups=follow[:3], review=rev)
 

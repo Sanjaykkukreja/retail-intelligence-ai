@@ -150,14 +150,20 @@ Without an email account, approved emails go to the outbox (Decisions, Sent). To
    marked "[DEMO for ...]". Remove it when a real client's directory has real addresses.
 5. Test: approve any action, then open Decisions, Sent. It should say "emailed (demo redirect)", and the email arrives.
 
-## 6. Issues, decisions, actions
+## 6. Issues and actions
 
-- **Issue**: what is wrong, sized in rupees, owned by one role. Comes from the checks (a finding) or from an agent's
-  routine (for example "Purchase orders past the vendor's promised date").
-- **Decision**: your call on the issue: approve or reject the proposed fix, forward it to another role (it lands in
-  that agent's inbox with your note), dismiss it, or mark it resolved. Every decision records who made it.
-- **Action**: what goes out after you approve: an email, a PO file, a vendor note, a markdown. Actions sit inside
-  their issue.
-
-Status: waiting for you → in progress → resolved or dismissed. The Issues page lists them by status and role; tap one
-to see everything about it. Role pages list their own issues; the Chief of staff sees all of them.
+- **Issue**: what is wrong, sized in rupees, owned by one role, tagged with the date it was first seen. It keeps one
+  identity across days, and every agent run records its latest numbers (for example 73 stuck orders, then 41), so the
+  trend and the current rows (downloadable) are one tap away.
+- **Actions** (no approve or reject), each recorded on the issue:
+  - **Ask the agent**: it looks again and replies on the issue. Asking another role's agent hands the issue over.
+    The issue stays open, because you still decide what to do with the reply.
+  - **Send to a person**: anyone in the directory or any email you type, with the issue and its data attached.
+  - **Remind me**: a date to check back.
+  - **Close**: with a note (for example, handled outside the system).
+  - The agent's **prepared** emails, PO files and vendor notes: **Send** or **Discard**.
+- **Buckets**: **Open** (needs action, in the role's list) → **Actioned** (out of the role's list; filters: reminder
+  due, with reminder, no reminder; reminders can be removed) → **Closed**.
+- **Every run**: closes issues that are no longer detected, reopens an actioned issue that got 25% worse than when it
+  was actioned, and reopens a closed one still detected a week later. Reminders that are due show on Today under
+  Needs you.

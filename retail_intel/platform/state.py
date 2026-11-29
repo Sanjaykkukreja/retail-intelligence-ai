@@ -44,6 +44,7 @@ STATE_TABLES = {
     "directory_entries": "replace",
     "issue_state": "replace",
     "issue_events": "append",
+    "issue_snapshots": "replace",
 }
 
 SCHEMA = """create table if not exists ria_state (

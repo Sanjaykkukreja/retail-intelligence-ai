@@ -1,26 +1,29 @@
-"""Issues: one thread per problem, so a person sees ONE thing, not four.
+"""Issues: one thread per problem, and what people did about it.
 
-    Issue     what is wrong, in rupees, owned by one role (a finding from the checks, or work an agent's routine
-              raised, e.g. "6 purchase orders are late")
-    Decision  the owner's call on the issue: approve the proposed fix, reject it, forward the issue to another role,
-              dismiss it, or mark it resolved
-    Action    what goes out after approval: an email, a PO file, a vendor note, a markdown, a hand-off. Actions live
-              INSIDE their issue.
+    Issue    what is wrong, in rupees, owned by one role, tagged with the date it was first seen. It keeps ONE
+             identity across days (the daily finding "73 orders stuck" on 23 Nov and "41 orders stuck" on 26 Nov are
+             the same issue), and every agent run records its latest numbers, so the trend is one tap away.
+    Action   what a person does about it. No approve/reject: the four actions are
+                 ask the agent    it looks again and replies on the issue (another role's agent takes the issue over)
+                 send to a person any email, with the issue and its data attached
+                 remind me        come back to it on a date
+                 close            done outside the system, with a note
+             The agent may also have PREPARED emails or files; a person sends or discards them.
 
-Under the hood nothing is duplicated: findings, recommendations, actions and hand-over cases stay where they are, and
-each action and case carries the key of the issue it belongs to. This module derives the thread, its owner, status and
-next step, and records what people do to the issue as a whole (forward, dismiss, resolve) in issue_events.
+Buckets
+    open      needs action; sits in its role's list
+    actioned  someone acted; out of the role's list. Usually carries a reminder to check back (can be removed).
+    closed    closed with a note, or cleared on its own (no longer detected)
 
-Status, in the order a person cares about:
-    waiting for you   a fix or an action needs approval
-    in progress       approved / sent / handed over, result not yet in
-    new               raised, nothing proposed yet
-    resolved          fixed, or the problem disappeared        dismissed   decided not to act
+Every run (refresh): snapshot each issue's numbers; close what is no longer detected; reopen an actioned issue that
+got worse (25% more items than when actioned) and a closed one that is still there a week after closing.
 """
 from __future__ import annotations
 
+import io
 import json
-from datetime import datetime
+import re
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 
@@ -32,9 +35,25 @@ WORKLIST_TYPE = {
     "unapproved_discounts": "discount_leakage", "reorder_at_risk": "low_stock", "reorder_all": "low_stock",
     "unbilled_shipments": "dispatched_not_billed",
 }
+TYPE_WORKLIST = {"paid_not_dispatched": "stuck_orders", "dispatched_not_billed": "unbilled_shipments",
+                 "low_stock": "reorder_at_risk", "discount_leakage": "unapproved_discounts"}
 ACTION_WORKLIST = {"create_po_file": "reorder_at_risk", "vendor_note": "overdue_pos", "markdown_offer": "aged_stock_markdowns"}
-OPEN = ("waiting for you", "in progress", "new")
-ORDER = {"waiting for you": 0, "in progress": 1, "new": 2, "resolved": 3, "dismissed": 4}
+REMIND_DAYS = {"paid_not_dispatched": 2, "dispatched_not_billed": 3, "stockout": 3, "low_stock": 3, "expiry_risk": 7,
+               "discount_leakage": 3, "overdue_pos": 2, "aged_stock_markdowns": 7}
+OPEN = ("open",)
+ORDER = {"open": 0, "actioned": 1, "closed": 2}
+WORSE = 1.25                     # reopen an actioned issue when it has 25% more items than when it was actioned
+CLOSED_RECHECK_DAYS = 7
+_DATE = re.compile(r":\d{4}-\d{2}-\d{2}$")
+
+
+def issue_key_of(finding_id: str | None) -> str | None:
+    """The issue a finding belongs to: the finding id without its date, so the same problem keeps one identity."""
+    return _DATE.sub("", finding_id) if finding_id else finding_id
+
+
+def _today() -> str:
+    return date.today().isoformat()
 
 
 # ------------------------------------------------------------------------------------------------ storage
@@ -47,7 +66,13 @@ def ensure(conn) -> None:
             conn.execute(f"alter table {t} add column issue_key text")
     conn.execute("""create table if not exists issue_state (key text primary key, owner text, status text, note text,
                     updated_by text, updated_at text)""")
+    have = {r[1] for r in conn.execute("pragma table_info(issue_state)")}
+    for col, typ in (("reminder_on", "text"), ("actioned_at", "text"), ("actioned_items", "real"), ("last_action", "text")):
+        if col not in have:
+            conn.execute(f"alter table issue_state add column {col} {typ}")
     conn.execute("create table if not exists issue_events (key text, ts text, actor text, event text, note text)")
+    conn.execute("""create table if not exists issue_snapshots (key text, date text, is_current integer, items real,
+                    impact_inr real, primary key (key, date))""")
     conn.commit()
 
 
@@ -57,6 +82,15 @@ def _now() -> str:
 
 def _event(conn, key: str, actor: str, event: str, note: str = "") -> None:
     conn.execute("insert into issue_events values (?,?,?,?,?)", (key, _now(), actor, event, note))
+
+
+def _state_set(conn, key: str, **vals) -> None:
+    ensure(conn)
+    if conn.execute("select 1 from issue_state where key = ?", (key,)).fetchone() is None:
+        conn.execute("insert into issue_state (key) values (?)", (key,))
+    for k, v in vals.items():
+        conn.execute(f"update issue_state set {k} = ? where key = ?", (v, key))
+    conn.execute("update issue_state set updated_at = ? where key = ?", (_now(), key))
 
 
 # ------------------------------------------------------------------------------------------------ linking
@@ -97,11 +131,11 @@ def link_key(conn, action_type: str | None = None, payload: dict | None = None, 
                 sku = None
         f = _finding_for_sku(conn, "stockout", sku) if sku is not None else None
         if f:
-            return f
+            return issue_key_of(f)
     if wl in WORKLIST_TYPE:
         f = _finding_for_type(conn, WORKLIST_TYPE[wl])
         if f:
-            return f
+            return issue_key_of(f)
     return f"wl:{wl or action_type or 'other'}"
 
 
@@ -123,121 +157,176 @@ def backfill_links(conn) -> int:
 
 
 # ------------------------------------------------------------------------------------------------ the list
+def _normalise(conn) -> None:
+    """Older rows filed under a dated finding id move to the issue's stable key."""
+    for t in ("actions", "cases"):
+        for k in [r[0] for r in conn.execute(f"select distinct issue_key from {t} where issue_key is not null")]:
+            if issue_key_of(k) != k:
+                conn.execute(f"update {t} set issue_key = ? where issue_key = ?", (issue_key_of(k), k))
+    for t in ("issue_state", "issue_events"):
+        for k in [r[0] for r in conn.execute(f"select distinct key from {t}")]:
+            nk = issue_key_of(k)
+            if nk != k:
+                if t == "issue_state" and conn.execute("select 1 from issue_state where key = ?", (nk,)).fetchone():
+                    conn.execute("delete from issue_state where key = ?", (k,))
+                else:
+                    conn.execute(f"update {t} set key = ? where key = ?", (nk, k))
+    conn.commit()
+
+
+def _current_keys(conn) -> set[str]:
+    if not db.table_exists(conn, "findings"):
+        return set()
+    return {issue_key_of(r[0]) for r in conn.execute("select id from findings where is_current = 1")}
+
+
 def list_issues(conn, agents, include_closed: bool = True) -> pd.DataFrame:
-    """One row per issue: key, title, owner, rupees, status, next step, how many items wait for approval."""
+    """One row per issue: title, owner role, rupees, first seen, bucket (open / actioned / closed), reminder,
+    latest numbers, what the agent prepared."""
     from ..actions import ensure as ensure_recs
     from .catalog import owner_agent
     ensure(conn)
     ensure_recs(conn)
     backfill_links(conn)
+    _normalise(conn)
     names = {t.id: t.name for t in agents}
-    recs = db.read(conn, """select r.id, r.finding_id, r.type, r.severity, r.title, r.action, r.est_impact_inr, r.status,
-                            r.created_at, r.decided_at from recommendations r""")
+    recs = db.read(conn, """select id, finding_id, type, severity, title, action, est_impact_inr, status, created_at,
+                            decided_at, decided_by from recommendations""")
+    recs["key"] = recs["finding_id"].map(issue_key_of)
     acts = db.read(conn, "select id, issue_key, agent, status, subject, created_at from actions")
     cs = db.read(conn, "select id, issue_key, from_agent, to_agent, status, title, created_at, updated_at from cases")
     state = db.read(conn, "select * from issue_state").set_index("key")
-    keys = list(recs["finding_id"]) + [k for k in pd.concat([acts["issue_key"], cs["issue_key"]]).dropna().unique()
-                                       if k not in set(recs["finding_id"])]
+    snaps = db.read(conn, "select * from issue_snapshots order by date")
+    current = _current_keys(conn)
+    today = _today()
+    keys = list(dict.fromkeys(list(recs["key"]) + [k for k in pd.concat([acts["issue_key"], cs["issue_key"]]).dropna()]))
     rows = []
     for key in keys:
-        r = recs[recs["finding_id"] == key]
-        r = r.iloc[0] if len(r) else None
+        rr = recs[recs["key"] == key].sort_values("id")
+        r = rr.iloc[-1] if len(rr) else None
         a = acts[acts["issue_key"] == key]
         c = cs[cs["issue_key"] == key]
         st = state.loc[key] if key in state.index else None
-        if r is None and a.empty and c.empty:
-            continue
-        # owner: forwarded > the finding's role > whoever holds the hand-over > whoever prepared the action
-        owner = (st["owner"] if st is not None and st["owner"] else
+        sn = snaps[snaps["key"] == key]
+        owner = (st["owner"] if st is not None and isinstance(st["owner"], str) and st["owner"] else
                  owner_agent(r["type"], agents) if r is not None else
                  c.sort_values("id").iloc[-1]["to_agent"] if len(c) else a.iloc[0]["agent"])
-        pending_actions = int((a["status"] == "proposed").sum())
-        rec_status = r["status"] if r is not None else None
-        if st is not None and st["status"] in ("resolved", "dismissed"):
+        prepared = int((a["status"] == "proposed").sum())
+        # bucket: what people did wins; otherwise derive from older decisions; otherwise open
+        if st is not None and st["status"] in ("open", "actioned", "closed"):
             status = st["status"]
-        elif rec_status == "expired":
-            status = "resolved"
-        elif rec_status == "rejected" and not pending_actions:
-            status = "dismissed"
-        elif rec_status == "done" and not pending_actions:
-            status = "resolved"
-        elif rec_status == "proposed" or pending_actions:
-            status = "waiting for you"
-        elif rec_status == "approved" or (a["status"] == "sent").any() or c["status"].isin(["open", "accepted"]).any():
-            status = "in progress"
+        elif r is not None and r["status"] == "expired" and not prepared:
+            status = "closed"
+        elif r is not None and r["status"] == "done":
+            status = "closed"
+        elif r is not None and r["status"] in ("approved", "rejected") and not prepared:
+            status = "actioned" if r["status"] == "approved" else "closed"
+        elif r is None and not prepared and ((a["status"] == "sent").any() or len(c)):
+            status = "actioned"
         else:
-            status = "new"
-        pending = pending_actions + (1 if rec_status == "proposed" else 0)
-        if status == "waiting for you":
-            parts = (["approve the proposed fix"] if rec_status == "proposed" else []) + \
-                    ([f"approve {pending_actions} prepared action{'s' if pending_actions > 1 else ''}"] if pending_actions else [])
-            nxt = " and ".join(parts).capitalize()
-        elif status == "in progress":
-            nxt = f"With {names.get(owner, owner)}"
-        else:
-            nxt = ""
+            status = "open"
+        reminder = st["reminder_on"] if st is not None and isinstance(st.get("reminder_on"), str) else None
+        due = bool(status == "actioned" and reminder and reminder <= today)
         if r is not None:
             title = r["title"]
-        elif len(a) > 1 and key.startswith("wl:"):                   # several actions on one work list: name the list
+        elif len(a) > 1 and key.startswith("wl:"):
             from .registry import WORKLISTS, load_plugins
             load_plugins()
             wl = key[3:]
             title = (WORKLISTS.get(wl)["label"] if wl in WORKLISTS.names() else wl) + f" ({len(a)})"
         else:
             title = c.sort_values("id").iloc[0]["title"] if len(c) else a.sort_values("id").iloc[0]["subject"]
-        times = [x for x in [r["created_at"] if r is not None else None, r["decided_at"] if r is not None else None,
-                             *a["created_at"], *c["updated_at"], st["updated_at"] if st is not None else None] if isinstance(x, str) and x]
+        seen = [m.group(0)[1:] for f in rr["finding_id"] for m in [_DATE.search(f)] if m] + \
+               [str(x)[:10] for x in list(a["created_at"]) + list(c["created_at"]) if isinstance(x, str)]
+        last = sn.iloc[-1] if len(sn) else None
+        if status == "open":
+            nxt = "Needs action" + (f" · the agent prepared {prepared}" if prepared else "")
+        elif status == "actioned":
+            nxt = ("Reminder due: check back" if due else f"Check back on {reminder}" if reminder else "Actioned, no reminder")
+        else:
+            nxt = (st["note"] if st is not None and isinstance(st["note"], str) and st["note"] else "Closed")
         rows.append(dict(key=key, title=title, type=r["type"] if r is not None else key.split(":")[1],
-                         owner=owner, owner_name=names.get(owner, owner), severity=r["severity"] if r is not None else "medium",
+                         owner=owner, owner_name=names.get(owner, owner),
+                         severity=r["severity"] if r is not None else "medium",
                          impact_inr=float(r["est_impact_inr"]) if r is not None and pd.notna(r["est_impact_inr"]) else None,
-                         status=status, next_step=nxt, pending=pending, actions=len(a), handovers=len(c),
-                         rec_id=int(r["id"]) if r is not None else None, updated=max(times) if times else "",
-                         source="finding" if r is not None else "routine"))
-    df = pd.DataFrame(rows, columns=["key", "title", "type", "owner", "owner_name", "severity", "impact_inr", "status",
-                                     "next_step", "pending", "actions", "handovers", "rec_id", "updated", "source"])
-    if df.empty:
-        df["critical"] = pd.Series(dtype=bool)
-    if not include_closed:
-        df = df[df["status"].isin(OPEN)]
-    if df.empty:
-        return df
+                         status=status, reminder_on=reminder, reminder_due=due, next_step=nxt, prepared=prepared,
+                         first_seen=min(seen) if seen else "", detected_now=(key in current) if r is not None else None,
+                         latest_items=float(last["items"]) if last is not None and pd.notna(last["items"]) else None,
+                         latest_date=last["date"] if last is not None else None,
+                         actioned_items=float(st["actioned_items"]) if st is not None and pd.notna(st.get("actioned_items")) else None,
+                         last_action=st["last_action"] if st is not None and isinstance(st.get("last_action"), str) else "",
+                         rec_id=int(r["id"]) if r is not None else None, source="finding" if r is not None else "routine"))
+    cols = ["key", "title", "type", "owner", "owner_name", "severity", "impact_inr", "status", "reminder_on",
+            "reminder_due", "next_step", "prepared", "first_seen", "detected_now", "latest_items", "latest_date",
+            "actioned_items", "last_action", "rec_id", "source"]
+    df = pd.DataFrame(rows, columns=cols)
     df["critical"] = df["severity"] == "high"
+    if not include_closed:
+        df = df[df["status"] != "closed"]
+    if df.empty:
+        return df.reset_index(drop=True)
     df["_o"] = df["status"].map(ORDER)
-    return df.sort_values(["_o", "critical", "impact_inr"], ascending=[True, False, False],
+    return df.sort_values(["_o", "reminder_due", "critical", "impact_inr"], ascending=[True, False, False, False],
                           na_position="last").drop(columns="_o").reset_index(drop=True)
 
 
 def counts(conn, agents) -> dict:
     df = list_issues(conn, agents)
-    vc = df["status"].value_counts() if len(df) else pd.Series(dtype=int)
-    return {s: int(vc.get(s, 0)) for s in ORDER}
+    n = lambda m: int(m.sum()) if len(df) else 0
+    return dict(open=n(df["status"] == "open"), actioned=n(df["status"] == "actioned"),
+                reminder_due=n(df["reminder_due"].astype(bool)) if len(df) else 0, closed=n(df["status"] == "closed"))
 
 
 # ------------------------------------------------------------------------------------------------ one issue
+def data_rows(conn, client, key: str) -> pd.DataFrame:
+    """The current rows behind an issue (the stuck orders, the late POs, the SKUs), for one-tap review and download."""
+    from .action_engine import worklist_rows
+    from .registry import WORKLISTS, load_plugins
+    load_plugins()
+    typ = key.split(":")[0]
+    wl = key[3:] if key.startswith("wl:") else TYPE_WORKLIST.get(typ)
+    if wl and wl in WORKLISTS.names():
+        try:
+            df, _ = worklist_rows(conn, client, wl)
+            return df
+        except Exception:
+            return pd.DataFrame()
+    if db.table_exists(conn, "findings"):
+        f = db.read(conn, "select evidence_json from findings where id like ? order by is_current desc, id desc limit 1",
+                    (key + "%",))
+        if len(f):
+            try:
+                ev = json.loads(f.iloc[0]["evidence_json"] or "{}")
+                return pd.DataFrame([{k: v for k, v in ev.items() if not isinstance(v, (list, dict))}])
+            except Exception:
+                pass
+    return pd.DataFrame()
+
+
 def get(conn, key: str, agents) -> dict:
-    """Everything about one issue: the finding, the proposed fix, its question, actions, hand-overs, history, results."""
+    """Everything about one issue: the finding, what the agent suggests, prepared actions, snapshots, history."""
     from . import ledger
     df = list_issues(conn, agents)
     row = df[df["key"] == key]
     if row.empty:
         raise ValueError(f"no issue {key}")
     head = row.iloc[0].to_dict()
-    rec = db.read(conn, "select * from recommendations where finding_id = ?", (key,))
-    finding = db.read(conn, "select * from findings where id = ?", (key,)) if db.table_exists(conn, "findings") else pd.DataFrame()
-    q = db.read(conn, "select * from questions where finding_id = ?", (key,)) if db.table_exists(conn, "questions") else pd.DataFrame()
+    recs = db.read(conn, "select * from recommendations")
+    rec = recs[recs["finding_id"].map(issue_key_of) == key].sort_values("id")
+    finding = db.read(conn, "select * from findings where id like ? order by is_current desc, id desc limit 1",
+                      (key + "%",)) if db.table_exists(conn, "findings") else pd.DataFrame()
+    q = pd.DataFrame()
+    if db.table_exists(conn, "questions") and len(rec):
+        q = db.read(conn, "select * from questions where finding_id = ?", (rec.iloc[-1]["finding_id"],))
     acts = db.read(conn, "select * from actions where issue_key = ? order by id desc", (key,))
     cs = db.read(conn, "select * from cases where issue_key = ? order by id", (key,))
     hist = [dict(ts=e["ts"], actor=e["actor"], event=e["event"], note=e["note"])
             for _, e in db.read(conn, "select * from issue_events where key = ?", (key,)).iterrows()]
     if len(rec):
-        r = rec.iloc[0]
-        hist.append(dict(ts=r["created_at"], actor="system", event="raised", note=r["title"]))
-        if r["decided_at"]:
-            hist.append(dict(ts=r["decided_at"], actor=r.get("decided_by") or "owner", event=f"fix {r['status']}",
-                             note=r["decision_note"] or ""))
+        hist.append(dict(ts=rec.iloc[0]["created_at"], actor="system", event="first seen", note=rec.iloc[0]["title"]))
     for aid in acts["id"]:
         for _, e in db.read(conn, "select * from action_events where action_id = ?", (int(aid),)).iterrows():
-            hist.append(dict(ts=e["ts"], actor=e["actor"], event=f"action #{aid} {e['event']}", note=e["note"]))
+            hist.append(dict(ts=e["ts"], actor=e["actor"], event=f"prepared action #{aid} {e['event']}", note=e["note"]))
     for cid in cs["id"]:
         for _, e in db.read(conn, "select * from case_events where case_id = ?", (int(cid),)).iterrows():
             hist.append(dict(ts=e["ts"], actor=e["actor"], event=f"hand-over #{cid} {e['event']}", note=e["note"]))
@@ -246,14 +335,130 @@ def get(conn, key: str, agents) -> dict:
     refs = [f"rec:{int(i)}" for i in rec["id"]] + [f"action:{int(i)}" for i in acts["id"]]
     results = ledger.review(conn)
     results = results[results["key"].isin(refs)] if len(results) else results
-    return dict(issue=head, rec=rec.iloc[0].to_dict() if len(rec) else None,
+    snaps = db.read(conn, "select date, is_current, items, impact_inr from issue_snapshots where key = ? order by date",
+                    (key,))
+    return dict(issue=head, rec=rec.iloc[-1].to_dict() if len(rec) else None,
                 finding=finding.iloc[0].to_dict() if len(finding) else None,
-                question=q.iloc[0].to_dict() if len(q) else None, actions=acts, handovers=cs, history=hist,
-                results=results)
+                question=q.iloc[0].to_dict() if len(q) else None,
+                prepared=acts[acts["status"] == "proposed"], sent=acts[acts["status"] != "proposed"],
+                handovers=cs, history=hist, results=results, snapshots=snaps)
+
+
+# ------------------------------------------------------------------------------------------------ actions
+def _mark_actioned(conn, key: str, by: str, what: str, reminder_on: str | None, agents=None) -> None:
+    """Move an issue to Actioned, remember its size at that moment (to spot it getting worse) and the reminder."""
+    from ..actions import decide
+    items = conn.execute("select items from issue_snapshots where key = ? order by date desc limit 1", (key,)).fetchone()
+    _state_set(conn, key, status="actioned", actioned_at=_now(), actioned_items=items[0] if items else None,
+               last_action=what, reminder_on=reminder_on, updated_by=by, note=None)
+    recs = db.read(conn, "select id, finding_id, status from recommendations where status = 'proposed'")
+    for _, r in recs[recs["finding_id"].map(issue_key_of) == key].iterrows():
+        decide(conn, int(r["id"]), True, f"actioned: {what}", by=by)          # books the expected result (ledger)
+    conn.commit()
+
+
+def default_reminder(key: str) -> str:
+    typ = key[3:] if key.startswith("wl:") else key.split(":")[0]
+    return (date.today() + timedelta(days=REMIND_DAYS.get(typ, 3))).isoformat()
+
+
+def record_agent_reply(conn, key: str, agent_id: str, question: str, reply: str, by: str, agents) -> None:
+    """Ask the agent: its reply is kept on the issue. Asking another role's agent hands the issue to that role."""
+    head = next((r for _, r in list_issues(conn, agents).iterrows() if r["key"] == key), None)
+    if head is not None and agent_id != head["owner"]:
+        forward(conn, key, agent_id, by, question, agents)
+    _event(conn, key, by, "asked the agent", f"{agent_id}: {question}")
+    _event(conn, key, agent_id, "agent replied", reply)
+    _state_set(conn, key, last_action=f"asked {agent_id}", updated_by=by)
+    conn.commit()
+
+
+def send_to_person(conn, client, key: str, to_email: str, to_name: str, message: str, by: str, agents,
+                   attach: bool = True, reminder_on: str | None = None, mailer=None) -> dict:
+    """Email anyone about the issue (a person types the address, so any address is allowed), with its data."""
+    from .action_engine import Mailer, ensure as ensure_actions, to_csv
+    to_email = (to_email or "").strip()
+    if "@" not in to_email or "." not in to_email.split("@")[-1] or " " in to_email:
+        raise ValueError("enter a full email address")
+    head = get(conn, key, agents)["issue"]
+    rows = data_rows(conn, client, key) if attach else pd.DataFrame()
+    a = dict(to_name=to_name or to_email, to_email=to_email, subject=f"[{client.name}] {head['title']}",
+             body=message + f"\n\nIssue first seen {head['first_seen']}" +
+             (f"; {len(rows)} rows attached." if len(rows) else ".") + f"\nSent by {by} from Retail Intelligence.",
+             attachment_name=f"{key.replace(':', '_')}.csv" if len(rows) else "",
+             attachment_csv=to_csv(rows) if len(rows) else "")
+    try:
+        delivery, result = (mailer or Mailer.from_env()).send(a)
+        status = "sent"
+    except Exception as e:
+        delivery, result, status = "failed", f"{type(e).__name__}: {e}", "failed"
+    ensure_actions(conn)
+    cur = conn.execute("""insert into actions (key, created_at, agent, type, title, to_key, to_name, to_email, subject,
+                          body, attachment_name, attachment_csv, items, payload, status, decided_by, decided_at, sent_at,
+                          delivery, result, issue_key) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       (f"person:{key}:{_now()}", _now(), "owner", "person_note", a["subject"], "typed", a["to_name"],
+                        to_email, a["subject"], a["body"], a["attachment_name"], a["attachment_csv"], len(rows), "{}",
+                        status, by, _now(), _now(), delivery, result, key))
+    _event(conn, key, by, "sent to a person", f"{a['to_name']} <{to_email}>: {delivery}")
+    if status == "sent":
+        _mark_actioned(conn, key, by, f"sent to {to_email}", reminder_on)
+    conn.commit()
+    return dict(id=cur.lastrowid, status=status, delivery=delivery, result=result)
+
+
+def send_prepared(conn, key: str, action_id: int, by: str, reminder_on: str | None = None, mailer=None) -> dict:
+    """Send what the agent prepared (email, PO file, vendor note): the issue moves to Actioned."""
+    from .action_engine import approve
+    out = approve(conn, int(action_id), by, "sent from the issue", mailer)
+    _event(conn, key, by, "sent the agent's prepared action", f"#{action_id}: {out['subject']}")
+    if out["status"] == "sent":
+        _mark_actioned(conn, key, by, f"sent prepared #{action_id}", reminder_on or default_reminder(key))
+    conn.commit()
+    return out
+
+
+def discard_prepared(conn, key: str, action_id: int, by: str, note: str = "") -> None:
+    from .action_engine import reject
+    reject(conn, int(action_id), by, note or "discarded")
+    _event(conn, key, by, "discarded the agent's prepared action", f"#{action_id}")
+    conn.commit()
+
+
+def remind(conn, key: str, on: str | None, by: str, note: str = "") -> None:
+    """Set (or with on=None remove) the check-back reminder. Setting one on an open issue moves it to Actioned."""
+    ensure(conn)
+    st = conn.execute("select status from issue_state where key = ?", (key,)).fetchone()
+    if on and (st is None or st[0] != "actioned"):
+        _mark_actioned(conn, key, by, "reminder set", on)
+    else:
+        _state_set(conn, key, reminder_on=on, updated_by=by)
+    _event(conn, key, by, "reminder set" if on else "reminder removed", (f"check back on {on}" if on else "") +
+           (f" · {note}" if note else ""))
+    conn.commit()
+
+
+def close(conn, key: str, note: str, by: str) -> None:
+    """Close with a note (e.g. handled outside the system)."""
+    from ..actions import mark_done
+    if not (note or "").strip():
+        raise ValueError("add a short note: what happened")
+    _mark_actioned(conn, key, by, "closed", None)
+    _state_set(conn, key, status="closed", note=note.strip(), reminder_on=None, updated_by=by)
+    recs = db.read(conn, "select id, finding_id from recommendations where status = 'approved'")
+    for _, r in recs[recs["finding_id"].map(issue_key_of) == key].iterrows():
+        mark_done(conn, int(r["id"]), note)
+    _event(conn, key, by, "closed", note.strip())
+    conn.commit()
+
+
+def reopen(conn, key: str, by: str, why: str = "") -> None:
+    _state_set(conn, key, status="open", reminder_on=None, updated_by=by, note=None)
+    _event(conn, key, by, "reopened", why)
+    conn.commit()
 
 
 def forward(conn, key: str, to_agent: str, by: str, note: str, agents) -> dict:
-    """Move an issue to another role: it shows in that role's inbox (as a hand-over its agent reads) and list."""
+    """Hand the issue to another role: it lands in that role's list and its agent's inbox."""
     from . import cases
     valid = [t.id for t in agents]
     if to_agent not in valid:
@@ -261,27 +466,49 @@ def forward(conn, key: str, to_agent: str, by: str, note: str, agents) -> dict:
     head = get(conn, key, agents)["issue"]
     if head["owner"] == to_agent:
         raise ValueError("the issue is already with that role")
-    c = cases.hand_over(conn, head["owner"], to_agent, head["title"], f"Forwarded by {by}." + (f" {note}" if note else ""),
+    c = cases.hand_over(conn, head["owner"], to_agent, head["title"], f"Handed over by {by}." + (f" {note}" if note else ""),
                         note or "Please take this over.", worklist="", key=f"fwd:{key}:{to_agent}:{_now()}",
                         valid_agents=valid)
     conn.execute("update cases set issue_key = ? where id = ?", (key, int(c["id"])))
-    conn.execute("""insert into issue_state (key, owner, status, note, updated_by, updated_at) values (?,?,?,?,?,?)
-                    on conflict(key) do update set owner = excluded.owner, note = excluded.note,
-                    updated_by = excluded.updated_by, updated_at = excluded.updated_at""",
-                 (key, to_agent, None, note, by, _now()))
-    _event(conn, key, by, "forwarded", f"to {to_agent}" + (f": {note}" if note else ""))
+    _state_set(conn, key, owner=to_agent, updated_by=by)
+    _event(conn, key, by, "handed over", f"to {to_agent}" + (f": {note}" if note else ""))
     conn.commit()
     return dict(key=key, owner=to_agent, case_id=int(c["id"]))
 
 
-def set_status(conn, key: str, status: str | None, by: str, note: str = "") -> None:
-    """Close an issue (resolved / dismissed) or reopen it (None)."""
-    if status not in ("resolved", "dismissed", None):
-        raise ValueError("status must be resolved, dismissed or None")
+# ------------------------------------------------------------------------------------------------ every run
+def refresh(conn, client, agents, data_date: str | None = None) -> dict:
+    """After each agent run: record every issue's numbers; close what is gone; reopen what got worse or stayed."""
+    from ..metrics.common import as_of
     ensure(conn)
-    conn.execute("""insert into issue_state (key, owner, status, note, updated_by, updated_at) values (?,?,?,?,?,?)
-                    on conflict(key) do update set status = excluded.status, note = excluded.note,
-                    updated_by = excluded.updated_by, updated_at = excluded.updated_at""",
-                 (key, None, status, note, by, _now()))
-    _event(conn, key, by, status or "reopened", note)
+    day = data_date or as_of(conn)
+    df = list_issues(conn, agents)
+    current = _current_keys(conn)
+    out = dict(snapshots=0, auto_closed=0, reopened=0)
+    for _, r in df.iterrows():
+        key = r["key"]
+        rows = data_rows(conn, client, key) if (key.startswith("wl:") or key.split(":")[0] in TYPE_WORKLIST) else None
+        items = float(len(rows)) if rows is not None else None
+        here = (key in current) if r["source"] == "finding" else bool(items)
+        conn.execute("insert or replace into issue_snapshots values (?,?,?,?,?)",
+                     (key, day, int(here), items, r["impact_inr"]))
+        out["snapshots"] += 1
+        if r["status"] in ("open", "actioned") and not here and r["source"] == "finding":
+            _state_set(conn, key, status="closed", note=f"No longer detected on {day}", reminder_on=None,
+                       updated_by="system")
+            _event(conn, key, "system", "closed", f"no longer detected on {day}")
+            out["auto_closed"] += 1
+        elif r["status"] == "actioned" and here and items and r["actioned_items"] and items >= WORSE * r["actioned_items"]:
+            reopen(conn, key, "system", f"got worse: {r['actioned_items']:.0f} when actioned, {items:.0f} on {day}")
+            out["reopened"] += 1
+        elif r["status"] == "closed" and here:
+            st = conn.execute("select updated_at, updated_by from issue_state where key = ?", (key,)).fetchone()
+            if st and st[1] != "system" and st[0] and \
+                    datetime.now() - datetime.fromisoformat(st[0]) >= timedelta(days=CLOSED_RECHECK_DAYS):
+                reopen(conn, key, "system", f"still detected {CLOSED_RECHECK_DAYS} days after it was closed")
+                out["reopened"] += 1
+            elif st and st[1] == "system":
+                reopen(conn, key, "system", f"detected again on {day}")
+                out["reopened"] += 1
     conn.commit()
+    return out

@@ -1,10 +1,13 @@
-"""Issues: one thread per problem, with its fix, actions, hand-overs, status, forwarding and history."""
+"""Issues: one thread per problem with a stable identity; the four actions (ask the agent, send to a person, remind,
+close); Open / Actioned / Closed buckets; reminders; every run snapshots the numbers, closes what is gone and reopens
+what got worse."""
 import shutil
+from datetime import date, timedelta
 
+import pandas as pd
 import pytest
 
 from retail_intel import db
-from retail_intel.actions import decide
 from retail_intel.platform import action_engine as ae, cases, issues, scheduler
 from retail_intel.platform.catalog import active_agents, load_client
 from retail_intel.platform.state import STATE_TABLES
@@ -17,91 +20,129 @@ def env(world, tmp_path):
     conn = db.connect(p)
     client = load_client()
     agents = active_agents(client)
-    scheduler.run_routine(conn, client, agents, "manual", "test")          # the routine raises its work
+    scheduler.run_routine(conn, client, agents, "manual", "test")          # the routine raises work and snapshots
     return conn, client, agents
 
 
-def test_one_thread_per_problem(env):
+def _row(conn, agents, key):
+    return issues.list_issues(conn, agents).set_index("key").loc[key]
+
+
+def _key(conn, agents, prefix):
+    return [k for k in issues.list_issues(conn, agents)["key"] if k.startswith(prefix)][0]
+
+
+def test_one_stable_issue_per_problem_with_first_seen_date(env):
     conn, _, agents = env
     df = issues.list_issues(conn, agents).set_index("key")
     assert df.index.is_unique
-    stuck = df.loc[[k for k in df.index if k.startswith("paid_not_dispatched")][0]]
-    assert stuck["owner"] == "revenue_assurance" and stuck["handovers"] >= 1 and stuck["actions"] >= 1
-    # the late PO for the out-of-stock face wash belongs to that stockout; the other late POs form their own thread
-    face = df.loc[[k for k in df.index if k.startswith("stockout:8901000104729")][0]]
-    late = df.loc["wl:overdue_pos"]
-    assert late["actions"] == 5 and "Purchase orders past" in late["title"]
-    assert face["actions"] >= 1
-    acts = ae.list_actions(conn)
-    assert acts["issue_key"].notna().all()                                   # every action is filed under an issue
+    assert "paid_not_dispatched:all" in df.index                          # no date in the key: same issue every day
+    stuck = df.loc["paid_not_dispatched:all"]
+    assert stuck["first_seen"] == "2026-11-23" and stuck["status"] == "open" and stuck["latest_items"] == 73
+    assert df.loc["wl:overdue_pos", "prepared"] == 5 and "Purchase orders past" in df.loc["wl:overdue_pos", "title"]
+    assert issues.issue_key_of("stockout:8901000104729:2026-11-21") == "stockout:8901000104729"
+    assert ae.list_actions(conn)["issue_key"].notna().all()
 
 
-def test_status_follows_decisions(env):
-    conn, _, agents = env
-    df = issues.list_issues(conn, agents).set_index("key")
-    key = [k for k in df.index if k.startswith("dispatched_not_billed")][0]
-    assert df.loc[key, "status"] == "waiting for you" and "Approve the proposed fix" in df.loc[key, "next_step"]
-    decide(conn, int(df.loc[key, "rec_id"]), True, by="asha@brand.in")
-    assert issues.list_issues(conn, agents).set_index("key").loc[key, "status"] == "in progress"
-    for aid in ae.list_actions(conn, "proposed").query("issue_key == 'wl:overdue_pos'")["id"]:
-        ae.approve(conn, int(aid), "asha@brand.in", mailer=ae.Mailer())
-    assert issues.list_issues(conn, agents).set_index("key").loc["wl:overdue_pos", "status"] == "in progress"
-
-
-def test_forward_moves_the_issue_and_the_agent_sees_it(env):
-    conn, _, agents = env
-    out = issues.forward(conn, "wl:overdue_pos", "customer_care", "asha@brand.in", "tell waiting customers", agents)
-    row = issues.list_issues(conn, agents).set_index("key").loc["wl:overdue_pos"]
-    assert row["owner"] == "customer_care"
-    inbox = cases.list_cases(conn, to_agent="customer_care")
-    assert out["case_id"] in set(inbox["id"])                                # lands in the receiving agent's inbox
-    hist = issues.get(conn, "wl:overdue_pos", agents)["history"]
-    assert (hist["event"] == "forwarded").any() and (hist["actor"] == "asha@brand.in").any()
+def test_send_to_a_person_moves_it_to_actioned_with_data_and_reminder(env):
+    conn, client, agents = env
+    out = issues.send_to_person(conn, client, "paid_not_dispatched:all", "ramesh@glowbasket.in", "Ramesh",
+                                "Please dispatch these today.", "asha@brand.in", agents,
+                                reminder_on=issues.default_reminder("paid_not_dispatched:all"), mailer=ae.Mailer())
+    assert out["status"] == "sent"
+    a = ae.get(conn, out["id"])
+    assert a["to_email"] == "ramesh@glowbasket.in" and a["items"] == 73 and a["attachment_csv"]   # the 73 rows go along
+    r = _row(conn, agents, "paid_not_dispatched:all")
+    assert r["status"] == "actioned" and r["actioned_items"] == 73 and r["reminder_on"] and not r["reminder_due"]
     with pytest.raises(ValueError):
-        issues.forward(conn, "wl:overdue_pos", "customer_care", "x", "", agents)   # already there
-    with pytest.raises(ValueError):
-        issues.forward(conn, "wl:overdue_pos", "nobody", "x", "", agents)
+        issues.send_to_person(conn, client, "paid_not_dispatched:all", "not-an-email", "", "x", "a", agents)
 
 
-def test_dismiss_resolve_reopen(env):
+def test_reminders_and_filters(env):
     conn, _, agents = env
-    key = "wl:aged_stock_markdowns"
-    issues.set_status(conn, key, "dismissed", "asha@brand.in", "not now")
-    assert issues.list_issues(conn, agents).set_index("key").loc[key, "status"] == "dismissed"
-    assert key not in set(issues.list_issues(conn, agents, include_closed=False)["key"])
-    issues.set_status(conn, key, None, "asha@brand.in")
-    assert issues.list_issues(conn, agents).set_index("key").loc[key, "status"] == "waiting for you"
-    with pytest.raises(ValueError):
-        issues.set_status(conn, key, "maybe", "x")
-    assert STATE_TABLES["issue_state"] == "replace" and STATE_TABLES["issue_events"] == "append"
+    past = (date.today() - timedelta(days=1)).isoformat()
+    issues.remind(conn, "wl:overdue_pos", past, "asha@brand.in", "chase vendors")
+    r = _row(conn, agents, "wl:overdue_pos")
+    assert r["status"] == "actioned" and r["reminder_due"] and "Reminder due" in r["next_step"]
+    assert issues.counts(conn, agents)["reminder_due"] == 1
+    issues.remind(conn, "wl:overdue_pos", None, "asha@brand.in")                 # remove the reminder
+    r = _row(conn, agents, "wl:overdue_pos")
+    assert r["status"] == "actioned" and pd.isna(r["reminder_on"]) and not r["reminder_due"]
 
 
-def test_detail_has_everything(env):
+def test_close_needs_a_note_and_reopen(env):
     conn, _, agents = env
-    key = [k for k in issues.list_issues(conn, agents)["key"] if k.startswith("paid_not_dispatched")][0]
+    with pytest.raises(ValueError):
+        issues.close(conn, "wl:aged_stock_markdowns", "  ", "asha@brand.in")
+    issues.close(conn, "wl:aged_stock_markdowns", "marked down in Shopify", "asha@brand.in")
+    r = _row(conn, agents, "wl:aged_stock_markdowns")
+    assert r["status"] == "closed" and r["next_step"] == "marked down in Shopify"
+    assert "wl:aged_stock_markdowns" not in set(issues.list_issues(conn, agents, include_closed=False)["key"])
+    issues.reopen(conn, "wl:aged_stock_markdowns", "asha@brand.in")
+    assert _row(conn, agents, "wl:aged_stock_markdowns")["status"] == "open"
+
+
+def test_ask_the_agent_keeps_the_reply_and_another_agent_takes_over(env):
+    conn, _, agents = env
+    key = _key(conn, agents, "dispatched_not_billed")
+    issues.record_agent_reply(conn, key, "revenue_assurance", "which are COD?", "31 of 48 are COD.", "asha@brand.in", agents)
     g = issues.get(conn, key, agents)
-    assert g["rec"] is not None and g["finding"] is not None and g["question"] is not None
-    assert len(g["actions"]) >= 1 and len(g["handovers"]) >= 1
-    assert {"raised"} <= set(g["history"]["event"])
+    assert (g["history"]["event"] == "agent replied").any() and g["issue"]["status"] == "open"
+    issues.record_agent_reply(conn, key, "customer_care", "tell customers", "Drafted replies.", "asha@brand.in", agents)
+    assert _row(conn, agents, key)["owner"] == "customer_care"
+    assert len(cases.list_cases(conn, to_agent="customer_care")) >= 1          # lands in that agent's inbox
+
+
+def test_prepared_actions_send_or_discard(env):
+    conn, _, agents = env
+    prep = issues.get(conn, "wl:overdue_pos", agents)["prepared"]
+    issues.discard_prepared(conn, "wl:overdue_pos", int(prep.iloc[0]["id"]), "asha@brand.in")
+    assert _row(conn, agents, "wl:overdue_pos")["status"] == "open"           # discarding is not acting
+    issues.send_prepared(conn, "wl:overdue_pos", int(prep.iloc[1]["id"]), "asha@brand.in", mailer=ae.Mailer())
+    r = _row(conn, agents, "wl:overdue_pos")
+    assert r["status"] == "actioned" and r["reminder_on"]
+
+
+def test_every_run_closes_what_is_gone_and_reopens_what_got_worse(env):
+    conn, client, agents = env
+    issues.remind(conn, "wl:overdue_pos", "2099-01-01", "asha@brand.in")
+    conn.execute("update issue_state set actioned_items = 2 where key = 'wl:overdue_pos'")   # 6 now: 3x worse
+    key = _key(conn, agents, "dispatched_not_billed")
+    issues.remind(conn, key, "2099-01-01", "asha@brand.in")
+    conn.execute("update findings set is_current = 0 where id like 'dispatched_not_billed:%'")    # problem gone
+    conn.commit()
+    out = issues.refresh(conn, client, agents)
+    assert out["reopened"] >= 1 and out["auto_closed"] >= 1
+    assert _row(conn, agents, "wl:overdue_pos")["status"] == "open"
+    gone = _row(conn, agents, key)
+    assert gone["status"] == "closed" and "No longer detected" in gone["next_step"]
+    snaps = db.read(conn, "select * from issue_snapshots where key = 'paid_not_dispatched:all'")
+    assert len(snaps) == 1 and snaps.iloc[0]["items"] == 73
+    for t in ("issue_state", "issue_snapshots", "issue_events"):
+        assert t in STATE_TABLES
 
 
 def test_counts_agree_everywhere_and_critical_first(env):
-    """The decisions tile, the Issues page and the role pages count the same thing; critical issues lead."""
     from retail_intel.kpis.overview import high_findings, open_decisions
     conn, _, agents = env
     df = issues.list_issues(conn, agents)
-    assert open_decisions(conn) == int((df["status"] == "waiting for you").sum())
-    assert high_findings(conn) == int(df[df["status"].isin(issues.OPEN)]["critical"].sum())
-    waiting = df[df["status"] == "waiting for you"]
-    assert list(waiting["critical"]) == sorted(waiting["critical"], reverse=True)       # critical first
-    assert waiting["critical"].any()
+    assert open_decisions(conn) == int(((df["status"] == "open") | df["reminder_due"]).sum())
+    assert high_findings(conn) == int((df["critical"] & (df["status"] == "open")).sum())
+    op = df[df["status"] == "open"]
+    assert list(op["critical"]) == sorted(op["critical"], reverse=True) and op["critical"].any()
+
+
+def test_data_rows_for_one_tap_review(env):
+    conn, client, agents = env
+    assert len(issues.data_rows(conn, client, "paid_not_dispatched:all")) == 73
+    assert len(issues.data_rows(conn, client, "wl:overdue_pos")) == 6
 
 
 def test_role_tiles_lead_somewhere(env):
     from retail_intel.platform import home
     _, _, agents = env
     assert home.tile_target("open_decisions", agents, here="replenishment")[:2] == \
-        ("Decisions", {"iss_view": "Waiting for you", "iss_role": "replenishment"})
+        ("Decisions", {"iss_view": "Open", "iss_role": "replenishment"})
     page, state, link = home.tile_target("mtd_margin_pct", agents, here="chief_of_staff")
     assert page == "Role dashboards" and state["dash_agent"] == "margin_control" and link == "Open"
     page, state, link = home.tile_target("mtd_margin_pct", agents, here="margin_control", label="Margin")

@@ -87,9 +87,10 @@ def test_every_page_runs_and_buttons_land_right(world, tmp_path):
     fu = out[n + 6]
     assert fu["res"] == "jumped" and fu["state"]["ask_agent"] == "chief_of_staff"
     decisions, care, detail, margin_tile, dec_tile = out[n + 4], out[n + 5], out[n + 7], out[n + 8], out[n + 9]
-    assert "Waiting for you" in decisions["md"] and any("Purchase orders past" in b for b in decisions["buttons"])
-    assert sum(":orange[Waiting]" in e for e in detail["expanders"]) >= 5            # vendor notes inside the issue
-    assert "Forward" in detail["buttons"] and "Dismiss" in detail["buttons"]
+    assert ":orange[Open]" in decisions["md"] and any("Purchase orders past" in b for b in decisions["buttons"])
+    assert sum("→" in e for e in detail["expanders"]) >= 5                           # the agent's prepared vendor notes
+    assert "Send" in detail["buttons"] and "Discard" in detail["buttons"]            # send or discard, no approve/reject
+    assert "Take action" in detail["md"] and "The data" in detail["md"]
     assert margin_tile["res"] == "jumped" and margin_tile["state"]["dash_agent"] == "margin_control"
     assert dec_tile["res"] == "jumped"
     assert "Critical" in decisions["md"]

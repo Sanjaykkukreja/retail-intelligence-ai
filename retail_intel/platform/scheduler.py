@@ -148,6 +148,11 @@ def run_routine(conn, client, agents, trigger: str = "manual", source: str = "ap
         pass
     log = run_playbooks(conn, client, agents, mailer)
     new = log[log["new"]] if len(log) else log
+    try:                                                     # issues: snapshot numbers, close what is gone, reopen
+        from .issues import refresh
+        issue_changes = refresh(conn, client, agents)
+    except Exception:
+        issue_changes = {}
     summary = "; ".join(f"{r['agent']}: {r['did']} ({r['detail']})" for _, r in new.iterrows())[:2000] or "nothing new"
     conn.execute("insert into routine_runs values (?,?,?,?,?,?)",
                  (now.astimezone(timezone.utc).isoformat(timespec="seconds"), slot.isoformat() if slot else "",
@@ -157,7 +162,7 @@ def run_routine(conn, client, agents, trigger: str = "manual", source: str = "ap
     s = get(conn, client)
     if s["email_summary"] and len(new):
         emailed = _email_owner(conn, client, new, mailer)
-    return dict(new_items=len(new), summary=summary, log=log, emailed=emailed)
+    return dict(new_items=len(new), summary=summary, log=log, emailed=emailed, issues=issue_changes)
 
 
 def _email_owner(conn, client, new: pd.DataFrame, mailer=None) -> str:

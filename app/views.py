@@ -372,18 +372,19 @@ def page_control_tower():
         if col.button(q, key=f"fu_{q}", width="stretch"):
             go("Ask an agent", ask_agent=agent if agent in S.by_id else S.client.default_agent, ask_prefill=q)
 
-    # 3. what needs a decision: issues waiting for you, biggest first
+    # 3. what needs you: open issues (critical first) and reminders that are due
     from retail_intel.platform import issues
     allis = issues.list_issues(S.conn, S.agents)
-    waiting = allis[allis["status"] == "waiting for you"] if len(allis) else allis
+    need = allis[(allis["status"] == "open") | allis["reminder_due"].astype(bool)] if len(allis) else allis
     st.subheader("Needs you")
-    total = float(waiting["impact_inr"].fillna(0).sum()) if len(waiting) else 0.0
-    st.caption(f"{len(waiting)} issues waiting for your decision · about {home.fmt_inr(total)} at stake"
-               if len(waiting) else "Nothing waiting. You are up to date.")
-    issue_rows(waiting, "ny_", limit=4)
-    if len(waiting) > 4 and st.button(f"See all {len(waiting)} issues", key="ny_all"):
+    total = float(need.loc[need["status"] == "open", "impact_inr"].fillna(0).sum()) if len(need) else 0.0
+    n_due = int(need["reminder_due"].astype(bool).sum()) if len(need) else 0
+    st.caption((f"{int((need['status'] == 'open').sum())} open issues · about {home.fmt_inr(total)} at stake"
+                + (f" · {n_due} reminder(s) due" if n_due else "")) if len(need) else "Nothing needs you. You are up to date.")
+    issue_rows(need, "ny_", limit=4)
+    if len(need) > 4 and st.button(f"See all {len(need)}", key="ny_all"):
         st.session_state.pop("issue", None)
-        go("Decisions")
+        go("Decisions", iss_view="Open", iss_role="All roles")
 
     # 4. looking ahead
     ah = home.ahead(S.conn, S.client, rev)
@@ -529,7 +530,7 @@ def page_ask():
                     st.warning("Some figures could not be traced to the data. Check them before acting.")
                 team_bits = ([f"consulted {', '.join(agent_name(a) for a in r.consulted)}"] if r.consulted else []) + \
                             ([f"handed over case #{', #'.join(map(str, r.handoffs))}"] if r.handoffs else []) + \
-                            ([f"prepared {len(r.actions_proposed)} action(s) waiting for your approval in Decisions"]
+                            ([f"prepared {len(r.actions_proposed)} action(s): send or discard them on the issue (Issues)"]
                              if r.actions_proposed else [])
                 if team_bits:
                     st.info("Team work: " + "; ".join(team_bits) + ".")
@@ -562,17 +563,16 @@ def page_roles():
     allis = issues.list_issues(S.conn, S.agents)
     oversees = "*" in t.finding_types
     mine = allis if oversees or allis.empty else allis[allis["owner"] == t.id]
-    open_mine = mine[mine["status"].isin(issues.OPEN)] if len(mine) else mine
-    tab_iss, tab_data, tab_about = st.tabs([f"Issues ({len(open_mine)})", "Details", "How it is judged"])
+    open_mine = mine[mine["status"] == "open"] if len(mine) else mine
+    acted = mine[mine["status"] == "actioned"] if len(mine) else mine
+    tab_iss, tab_data, tab_about = st.tabs([f"Open issues ({len(open_mine)})", "Details", "How it is judged"])
     with tab_iss:
-        sc = d["scorecard"]
-        nw = int((open_mine["status"] == "waiting for you").sum()) if len(open_mine) else 0
-        ni = int((open_mine["status"] == "in progress").sum()) if len(open_mine) else 0
-        st.caption(f"{nw} waiting for you · {ni} in progress"
-                   + ("" if sc["acceptance_pct"] is None else f" · {sc['acceptance_pct']:.0f}% of this role's advice accepted"))
-        if oversees:
-            st.caption("The Chief of staff answers for every role, so it sees every open issue; each row names its owner.")
+        due = int(acted["reminder_due"].astype(bool).sum()) if len(acted) else 0
+        st.caption(f"{len(open_mine)} open · {len(acted)} actioned" + (f" ({due} reminder due)" if due else "")
+                   + (" · the Chief of staff sees every role's issues" if oversees else ""))
         issue_rows(open_mine, f"ri_{t.id}_", empty="No open issues for this role.")
+        if len(acted) and st.button(f"See {len(acted)} actioned", key=f"ri_act_{t.id}", type="tertiary"):
+            go("Decisions", iss_view="Actioned", iss_role="All roles" if oversees else t.id)
     with tab_data:
         st.caption("The numbers behind this role. Issues and decisions are on the Issues tab.")
         for tb in [x for x in d["tables"] if x.get("tool") not in ("list_recommendations", "list_findings")]:
@@ -627,33 +627,60 @@ def decisions_review():
                 st.caption(f"Watching: {r['kpi_label']} · {base} on {r['data_as_of']} → {now} now · judge on {r['review_on']}")
 
 
-STATUS_BADGE = {"waiting for you": ":orange[Waiting for you]", "in progress": ":blue[In progress]", "new": ":gray[New]",
-                "resolved": ":green[Resolved]", "dismissed": ":gray[Dismissed]"}
+STATUS_BADGE = {"open": ":orange[Open]", "actioned": ":blue[Actioned]", "closed": ":gray[Closed]"}
 
 
 def open_issue(key: str):
     go("Decisions", issue=key)
 
 
+def _when(d) -> str:
+    try:
+        return pd.Timestamp(d).strftime("%d %b")
+    except Exception:
+        return str(d or "")
+
+
 def issue_rows(df: pd.DataFrame, key_prefix: str, empty: str = "No issues here.", limit: int | None = None):
-    """Issues as rows: who owns it, status, the title (tap to open), rupees and the next step."""
+    """Issues as rows: tags (critical, bucket, reminder), owner, since when, rupees, title (tap), latest numbers."""
     if df.empty:
         st.caption(empty)
         return
     for _, r in (df.head(limit) if limit else df).iterrows():
         with st.container(border=True):
             imp = fmt_value(r["impact_inr"], "inr") if pd.notna(r["impact_inr"]) else ""
-            crit = ":red-background[**Critical**] " if r.get("severity") == "high" else ""
-            st.markdown(f"{crit}{STATUS_BADGE.get(r['status'], r['status'])} · {r['owner_name']}" + (f" · **{imp}**" if imp else ""))
+            tags = [":red-background[**Critical**]"] if r.get("critical") else []
+            tags.append(STATUS_BADGE.get(r["status"], r["status"]))
+            if r.get("reminder_due"):
+                tags.append(":violet-background[**Reminder due**]")
+            meta = [r["owner_name"], f"since {_when(r['first_seen'])}" if r.get("first_seen") else "", imp and f"**{imp}**"]
+            st.markdown(" ".join(tags) + " · " + " · ".join(x for x in meta if x))
             if st.button(r["title"], key=f"{key_prefix}{r['key']}", type="tertiary", icon=":material/chevron_right:"):
                 open_issue(r["key"])
-            if r["next_step"]:
-                st.caption(r["next_step"])
+            line = r["next_step"]
+            if pd.notna(r.get("latest_items")) and r.get("latest_items") is not None:
+                line += f" · {int(r['latest_items'])} now"
+                if pd.notna(r.get("actioned_items")) and r.get("actioned_items") is not None and r["status"] != "open":
+                    line += f" (was {int(r['actioned_items'])} when actioned)"
+            st.caption(line)
+
+
+def _ask_agent_on_issue(key: str, head: dict, agent_id: str, question: str):
+    t = S.by_id[agent_id]
+    prompt = (f"About this open issue: {head['title']} (first seen {head['first_seen']}"
+              + (f", {int(head['latest_items'])} items now" if head.get("latest_items") is not None
+                 and pd.notna(head.get("latest_items")) else "") + "). "
+              + (question.strip() or "Look into it again: what is causing it, has it changed, and what should we do now?"))
+    with st.spinner(f"The {t.name} is looking into it..."):
+        r = Agent.from_env(S.db_path, template=t).ask(prompt)
+    from retail_intel.platform import issues
+    issues.record_agent_reply(S.conn, key, agent_id, question.strip() or "Look into it again", r.answer, who(), S.agents)
+    S.persist()
 
 
 def issue_detail(key: str):
-    """One issue: what is wrong, the proposed fix, prepared actions, the question for you, forward, history, result."""
-    from retail_intel.platform import issues
+    """One issue: its data now and over time, what the agent suggests, the four actions, prepared items, history."""
+    from retail_intel.platform import directory, issues
     try:
         g = issues.get(S.conn, key, S.agents)
     except ValueError:
@@ -664,91 +691,134 @@ def issue_detail(key: str):
     if st.button("All issues", icon=":material/arrow_back:", key="iss_back", type="tertiary"):
         st.session_state.pop("issue", None); st.rerun()
     imp = fmt_value(i["impact_inr"], "inr") if pd.notna(i["impact_inr"]) else ""
-    crit = ":red-background[**Critical**] " if i.get("severity") == "high" else ""
-    st.markdown(f"{crit}{STATUS_BADGE.get(i['status'], i['status'])} · owned by **{i['owner_name']}**" + (f" · **{imp}**" if imp else ""))
+    tags = ([":red-background[**Critical**]"] if i.get("critical") else []) + [STATUS_BADGE.get(i["status"], i["status"])]
+    if i.get("reminder_due"):
+        tags.append(":violet-background[**Reminder due**]")
+    st.markdown(" ".join(tags) + f" · **{i['owner_name']}** · since {_when(i['first_seen'])}" + (f" · **{imp}**" if imp else ""))
     st.subheader(i["title"])
-    if i["next_step"]:
-        st.caption(f"Next: {i['next_step']}")
+    if i["status"] == "actioned":
+        st.caption(f"Last action: {i['last_action'] or '-'} · "
+                   + (f"check back on {_when(i['reminder_on'])}" if i["reminder_on"] else "no reminder"))
+    elif i["status"] == "closed":
+        st.caption(f"Closed: {i['next_step']}")
 
-    # what is wrong
-    if f is not None:
-        with st.container(border=True):
-            st.markdown("**What is wrong**")
-            st.caption(f"How it was estimated: {f.get('calc') or '-'}")
-            try:
-                ev = json.loads(f.get("evidence_json") or "{}")
-                ev = {k: v for k, v in ev.items() if not isinstance(v, (list, dict))}
-                if ev:
-                    table(pd.DataFrame([ev]))
-            except Exception:
-                pass
-    # the proposed fix
-    if rec is not None:
-        with st.container(border=True):
-            st.markdown("**Proposed fix**")
-            st.markdown(rec["action"])
-            if rec["status"] == "proposed":
-                note = st.text_input("Note (optional)", key=f"iss_n_{key}")
-                c1, c2, _ = st.columns([1, 1, 2])
-                if c1.button("Approve fix", type="primary", key=f"iss_ok_{key}", disabled=not allowed("approve")):
-                    decide(S.conn, int(rec["id"]), True, note, by=who()); S.persist(); st.rerun()
-                if c2.button("Reject", key=f"iss_no_{key}", disabled=not allowed("approve")):
-                    decide(S.conn, int(rec["id"]), False, note, by=who()); S.persist(); st.rerun()
-            else:
-                st.caption(f"Fix {rec['status']}" + (f" by {rec.get('decided_by')}" if rec.get("decided_by") else "")
-                           + (f" on {str(rec['decided_at'])[:10]}" if rec.get("decided_at") else "")
-                           + (f" · {rec['outcome_note']}" if rec.get("outcome_note") else ""))
-    # actions inside the issue
-    acts = g["actions"]
-    if len(acts):
-        st.markdown(f"**Actions ({len(acts)})**: nothing leaves until approved")
-        action_list(acts, f"ia_{key}_")
-    # the question only the owner can answer
-    q = g["question"]
-    if q is not None:
-        with st.container(border=True):
-            st.markdown(f"**Question for you:** {q['question']}")
-            if q["status"] == "answered":
-                st.success(f"Your answer: {q['answer']}")
-            else:
-                ans = st.text_input("Your answer", key=f"iss_q_{key}")
-                if st.button("Save answer", key=f"iss_qb_{key}", disabled=not allowed("answer")) and ans.strip():
-                    answer_question(S.conn, key, ans.strip()); S.persist(); st.rerun()
-    # expected result
-    res = g["results"]
-    if len(res):
-        with st.container(border=True):
-            st.markdown("**Expected result**")
-            for _, r in res.iterrows():
-                st.caption(f"{r['expected_text'][:200]} · watching {r['kpi_label'] or '-'} · {r['status']}")
-    # forward, close, ask
+    # the data: now, and over time
     with st.container(border=True):
-        st.markdown("**Move this issue**")
-        others = [a.id for a in S.agents if a.id != i["owner"]]
-        c1, c2 = st.columns([1.3, 2])
-        to = c1.selectbox("Forward to", others, format_func=agent_name, key=f"iss_to_{key}")
-        fnote = c2.text_input("Note for them", key=f"iss_fn_{key}", placeholder="e.g. please check with the warehouse")
-        b1, b2, b3, b4 = st.columns(4)
-        if b1.button("Forward", key=f"iss_fw_{key}", type="primary", disabled=not allowed("forward")):
-            issues.forward(S.conn, key, to, who(), fnote, S.agents); S.persist(); st.rerun()
-        if i["status"] in ("resolved", "dismissed"):
-            if b2.button("Reopen", key=f"iss_ro_{key}", disabled=not allowed("forward")):
-                issues.set_status(S.conn, key, None, who()); S.persist(); st.rerun()
-        else:
-            if b2.button("Mark resolved", key=f"iss_rs_{key}", disabled=not allowed("forward")):
-                issues.set_status(S.conn, key, "resolved", who()); S.persist(); st.rerun()
-            if b3.button("Dismiss", key=f"iss_ds_{key}", disabled=not allowed("forward")):
-                issues.set_status(S.conn, key, "dismissed", who(), "decided not to act"); S.persist(); st.rerun()
-        if b4.button("Ask about it", key=f"iss_ask_{key}", icon=":material/forum:"):
-            go("Ask an agent", ask_agent=i["owner"] if i["owner"] in S.by_id else S.client.default_agent,
-               ask_prefill=f"Tell me about this issue and what you recommend: {i['title']}")
-    # history
+        st.markdown("**The data**")
+        sn = g["snapshots"]
+        if len(sn):
+            hist = " → ".join(f"{int(x['items'])} on {_when(x['date'])}" if pd.notna(x["items"]) else
+                              f"{'still there' if x['is_current'] else 'gone'} on {_when(x['date'])}" for _, x in sn.tail(6).iterrows())
+            st.caption(f"Each agent run: {hist}")
+        rows = issues.data_rows(S.conn, S.client, key)
+        if len(rows):
+            table(rows.head(200))
+            st.download_button("Download all rows (CSV)", ae.to_csv(rows), file_name=f"{key.replace(':', '_')}.csv",
+                               key=f"iss_dl_{key}")
+        elif f is not None:
+            st.caption(f"How it was estimated: {f.get('calc') or '-'}")
+    if rec is not None:
+        st.markdown(f"**The agent suggests:** {rec['action']}")
+    q = g["question"]
+    if q is not None and q["status"] != "answered":
+        with st.container(border=True):
+            st.markdown(f"**The agent asks you:** {q['question']}")
+            ans = st.text_input("Your answer", key=f"iss_q_{key}")
+            if st.button("Save answer", key=f"iss_qb_{key}", disabled=not allowed("answer")) and ans.strip():
+                answer_question(S.conn, q["finding_id"], ans.strip()); S.persist(); st.rerun()
+
+    # the four actions
+    with st.container(border=True):
+        st.markdown("**Take action**")
+        choice = st.segmented_control("Action", ["Ask the agent", "Send to a person", "Remind me", "Close"],
+                                      key=f"iss_act_{key}", label_visibility="collapsed") or ""
+        if choice == "Ask the agent":
+            agents = [a.id for a in S.agents]
+            who_ag = st.selectbox("Which agent", agents, index=agents.index(i["owner"]) if i["owner"] in agents else 0,
+                                  format_func=agent_name, key=f"iss_ag_{key}")
+            if who_ag != i["owner"]:
+                st.caption(f"The issue will move to the {agent_name(who_ag)}.")
+            qtext = st.text_area("What should it look into?", key=f"iss_aq_{key}",
+                                 placeholder="e.g. which of these orders are COD, and are they all from one warehouse?")
+            if st.button("Ask", type="primary", key=f"iss_ask_{key}", disabled=not allowed("ask")):
+                _ask_agent_on_issue(key, i, who_ag, qtext); st.rerun()
+            st.caption("The reply is kept on this issue. The issue stays open until someone acts.")
+        elif choice == "Send to a person":
+            d = directory.table(S.client)
+            opts = [f"{r.kind}:{r.key}" for r in d.itertuples()] + ["other"]
+            lab = {f"{r.kind}:{r.key}": f"{r.name} <{r.email}>" for r in d.itertuples()}
+            pick = st.selectbox("To", opts, format_func=lambda x: lab.get(x, "Someone else (type the email)"), key=f"iss_to_{key}")
+            if pick == "other":
+                c1, c2 = st.columns(2)
+                to_name = c1.text_input("Name", key=f"iss_tn_{key}")
+                to_email = c2.text_input("Email", key=f"iss_te_{key}")
+            else:
+                row = d[(d["kind"] + ":" + d["key"]) == pick].iloc[0]
+                to_name, to_email = row["name"], row["email"]
+            msg = st.text_area("Message", key=f"iss_msg_{key}",
+                               value=f"Please look into this: {i['title']}." + (f"\n\nSuggested: {rec['action']}" if rec is not None else ""))
+            c1, c2 = st.columns(2)
+            attach = c1.checkbox("Attach the data", value=True, key=f"iss_att_{key}")
+            rem = c2.date_input("Check back on", value=pd.Timestamp(issues.default_reminder(key)).date(), key=f"iss_rd_{key}")
+            if st.button("Send", type="primary", key=f"iss_send_{key}", disabled=not allowed("approve")):
+                try:
+                    out = issues.send_to_person(S.conn, S.client, key, to_email, to_name, msg, who(), S.agents,
+                                                attach=attach, reminder_on=str(rem))
+                    S.persist()
+                    st.session_state["_iss_note"] = f"Sent ({out['delivery']}). The issue moved to Actioned."
+                    st.rerun()
+                except ValueError as e:
+                    st.error(str(e))
+        elif choice == "Remind me":
+            rem = st.date_input("Remind me on", value=pd.Timestamp(issues.default_reminder(key)).date(), key=f"iss_rm_{key}")
+            note = st.text_input("Note (optional)", key=f"iss_rmn_{key}")
+            if st.button("Set reminder", type="primary", key=f"iss_rms_{key}", disabled=not allowed("forward")):
+                issues.remind(S.conn, key, str(rem), who(), note); S.persist(); st.rerun()
+            st.caption("The issue moves to Actioned and comes back as 'Reminder due' on that date.")
+        elif choice == "Close":
+            note = st.text_input("What happened?", key=f"iss_cn_{key}", placeholder="e.g. warehouse dispatched them on Friday")
+            if st.button("Close issue", type="primary", key=f"iss_cl_{key}", disabled=not allowed("forward")):
+                try:
+                    issues.close(S.conn, key, note, who()); S.persist(); st.rerun()
+                except ValueError as e:
+                    st.error(str(e))
+            st.caption("If the agents still detect it a week later, it reopens.")
+        if st.session_state.get("_iss_note"):
+            st.success(st.session_state.pop("_iss_note"))
+        if i["status"] == "actioned" and i["reminder_on"]:
+            if st.button("Remove reminder", key=f"iss_rr_{key}", disabled=not allowed("forward")):
+                issues.remind(S.conn, key, None, who()); S.persist(); st.rerun()
+        if i["status"] != "open" and st.button("Reopen", key=f"iss_ro_{key}", disabled=not allowed("forward")):
+            issues.reopen(S.conn, key, who(), "reopened by hand"); S.persist(); st.rerun()
+
+    # what the agent prepared
+    prep = g["prepared"]
+    if len(prep):
+        st.markdown(f"**Prepared by the agent ({len(prep)})**: sent only if you choose")
+        for _, a in prep.iterrows():
+            with st.expander(f"{a['subject']} → {a['to_name']}"):
+                st.text(a["body"][:1500])
+                if a.get("attachment_name"):
+                    st.download_button(f"Download {a['attachment_name']}", a["attachment_csv"] or "",
+                                       file_name=a["attachment_name"], key=f"iss_pd_{a['id']}")
+                c1, c2 = st.columns(2)
+                if c1.button("Send", type="primary", key=f"iss_ps_{a['id']}", disabled=not allowed("approve")):
+                    issues.send_prepared(S.conn, key, int(a["id"]), who()); S.persist(); st.rerun()
+                if c2.button("Discard", key=f"iss_px_{a['id']}", disabled=not allowed("approve")):
+                    issues.discard_prepared(S.conn, key, int(a["id"]), who()); S.persist(); st.rerun()
+    # agent replies, then the full record
     h = g["history"]
+    replies = h[h["event"] == "agent replied"] if len(h) else h
+    for _, e in replies.head(3).iterrows():
+        with st.container(border=True):
+            st.markdown(f"**{agent_name(e['actor'])} replied** · {str(e['ts'])[:16].replace('T', ' ')}")
+            st.markdown(e["note"])
     if len(h):
-        with st.expander(f"History ({len(h)})"):
+        with st.expander(f"Everything that happened ({len(h)})"):
             for _, e in h.iterrows():
                 actor = agent_name(e["actor"]) if e["actor"] in S.by_id else e["actor"]
-                st.caption(f"{str(e['ts'])[:16].replace('T', ' ')} · {actor} · {e['event']}" + (f": {e['note']}" if e["note"] else ""))
+                note = e["note"] if e["event"] != "agent replied" else (str(e["note"])[:120] + "...")
+                st.caption(f"{str(e['ts'])[:16].replace('T', ' ')} · {actor} · {e['event']}" + (f": {note}" if note else ""))
 
 
 def page_decisions():
@@ -756,28 +826,35 @@ def page_decisions():
     if st.session_state.get("issue"):
         issue_detail(st.session_state["issue"])
         return
-    page_header("Issues", "One thread per problem. An issue is what is wrong; your decision is approve, reject, forward "
-                "or close; actions are the emails, PO files and notes that go out only after you approve.")
+    page_header("Issues", "Open issues need an action: ask the agent, send to a person, set a reminder, or close with "
+                "a note. Actioned issues leave the role's list; reminders bring them back.")
     allis = issues.list_issues(S.conn, S.agents)
     n = issues.counts(S.conn, S.agents)
-    tab_iss, tab_review, tab_sent, tab_log = st.tabs([f"Issues ({n['waiting for you'] + n['in progress'] + n['new']})",
-                                                     "What we decided", "Sent", "Findings log"])
+    tab_iss, tab_review, tab_sent, tab_log = st.tabs([f"Issues ({n['open']} open)", "What we decided", "Sent", "Findings log"])
     with tab_iss:
-        c1, c2 = st.columns([2, 1.4])
-        view = c1.segmented_control("Show", ["Waiting for you", "In progress", "All open", "Closed"],
-                                    default="Waiting for you", key="iss_view") or "Waiting for you"
+        if st.session_state.get("iss_view") not in ("Open", "Actioned", "Closed"):
+            st.session_state["iss_view"] = "Open"
+        view = st.segmented_control("Show", ["Open", "Actioned", "Closed"], key="iss_view",
+                                    format_func=lambda v: {"Open": f"Open ({n['open']})",
+                                                           "Actioned": f"Actioned ({n['actioned']})",
+                                                           "Closed": f"Closed ({n['closed']})"}[v]) or "Open"
+        c1, c2 = st.columns([1.4, 1.4])
         roles = ["All roles"] + [a.id for a in S.agents if "*" not in a.finding_types]
         if st.session_state.get("iss_role") not in roles:
             st.session_state["iss_role"] = "All roles"          # the chief of staff answers for all roles
-        role = c2.selectbox("Role", roles, format_func=lambda x: x if x == "All roles" else agent_name(x), key="iss_role")
-        df = allis
-        df = {"Waiting for you": df[df["status"] == "waiting for you"], "In progress": df[df["status"] == "in progress"],
-              "All open": df[df["status"].isin(issues.OPEN)],
-              "Closed": df[df["status"].isin(["resolved", "dismissed"])]}[view] if len(df) else df
+        role = c1.selectbox("Role", roles, format_func=lambda x: x if x == "All roles" else agent_name(x), key="iss_role")
+        rem = "All"
+        if view == "Actioned":
+            rem = c2.selectbox("Reminders", ["All", "Reminder due", "With reminder", "No reminder"], key="iss_rem")
+        df = allis[allis["status"] == view.lower()] if len(allis) else allis
         if role != "All roles" and len(df):
             df = df[df["owner"] == role]
-        st.caption(f"{n['waiting for you']} waiting for you · {n['in progress']} in progress · "
-                   f"{n['resolved'] + n['dismissed']} closed")
+        if rem != "All" and len(df):
+            df = {"Reminder due": df[df["reminder_due"].astype(bool)],
+                  "With reminder": df[df["reminder_on"].notna()],
+                  "No reminder": df[df["reminder_on"].isna()]}[rem]
+        if n["reminder_due"] and view != "Actioned":
+            st.caption(f"{n['reminder_due']} actioned issue(s) have a reminder due: see Actioned.")
         issue_rows(df, "il_", empty="Nothing here.")
     with tab_review:
         decisions_review()
@@ -789,23 +866,11 @@ def page_decisions():
         only_current = st.toggle("Only current issues", value=True)
         f = db.read(S.conn, "select * from findings " + ("where is_current = 1 " if only_current else "") +
                     "order by case severity when 'high' then 0 when 'medium' then 1 else 2 end, est_impact_inr desc")
-        q = db.read(S.conn, "select * from questions").set_index("finding_id")
         for _, r in f.iterrows():
             impact = f" · {fmt_value(r['est_impact_inr'], 'inr')}" if pd.notna(r["est_impact_inr"]) else ""
             with st.expander(f"{severity_label(r['severity'])}  {r['title']}{impact}"):
                 st.markdown(f"**Suggested action:** {r['action']}")
                 st.caption(f"How it was estimated: {r['calc']}")
-                if r["id"] in q.index:
-                    row = q.loc[r["id"]]
-                    st.markdown(f"**Question for you:** {row['question']}")
-                    if row["status"] == "answered":
-                        st.success(f"Your answer: {row['answer']}")
-                    else:
-                        ans = st.text_input("Your answer", key=f"a_{r['id']}")
-                        if st.button("Save answer", key=f"b_{r['id']}", disabled=not allowed("answer")) and ans.strip():
-                            answer_question(S.conn, r["id"], ans.strip()); S.persist(); st.rerun()
-
-
 
 
 def page_trends():

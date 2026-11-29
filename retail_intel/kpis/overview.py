@@ -13,22 +13,22 @@ def _issues(conn):
     return df
 
 
-@kpi("open_decisions", "Issues waiting for your decision", "count", "down")
+@kpi("open_decisions", "Issues needing action", "count", "down")
 def open_decisions(conn):
-    """Open issues where a fix or a prepared action needs approval (the same count as the Issues page)."""
+    """Open issues plus actioned ones whose reminder is due (the same count as Needs you on Today)."""
     df = _issues(conn)
-    return int((df["status"] == "waiting for you").sum()) if len(df) else 0
+    return int(((df["status"] == "open") | df["reminder_due"].astype(bool)).sum()) if len(df) else 0
 
 
-@kpi("rupees_at_stake", "Rupees at stake in issues waiting for you", "inr", "down")
+@kpi("rupees_at_stake", "Rupees at stake in open issues", "inr", "down")
 def rupees_at_stake(conn):
-    """Estimated impact of open issues waiting for a decision."""
+    """Estimated impact of open issues (not yet actioned)."""
     df = _issues(conn)
-    return float(df.loc[df["status"] == "waiting for you", "impact_inr"].fillna(0).sum()) if len(df) else 0.0
+    return float(df.loc[df["status"] == "open", "impact_inr"].fillna(0).sum()) if len(df) else 0.0
 
 
 @kpi("high_findings", "Critical issues open", "count", "down")
 def high_findings(conn):
     """Open issues marked critical (high severity)."""
     df = _issues(conn)
-    return int((df["severity"] == "high").sum()) if len(df) else 0
+    return int(((df["severity"] == "high") & (df["status"] == "open")).sum()) if len(df) else 0
