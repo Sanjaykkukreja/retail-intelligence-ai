@@ -81,12 +81,15 @@ def _main_rows(result):
         return None
     if "rows" in result:
         return result["rows"]
-    for key in ("lines", "drivers", "tickets_list", "orders_list", "groups", "gaps"):
+    for key in ("lines", "drivers", "tickets_list", "orders_list", "groups", "gaps", "skus", "categories", "months"):
         v = result.get(key)
         if isinstance(v, dict) and "rows" in v:
             return v["rows"]
-        if isinstance(v, list):
+        if isinstance(v, list) and v and isinstance(v[0], dict):
             return v
+    for v in result.values():                      # any other summary: its first table
+        if isinstance(v, dict) and "rows" in v:
+            return v["rows"]
     return None
 
 

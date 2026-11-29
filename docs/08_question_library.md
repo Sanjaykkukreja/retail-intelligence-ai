@@ -2,7 +2,7 @@
 
 Hundreds of questions collapse into a few dozen **question families**. A family is one tested tool (or a few) that answers many questions by changing its settings: "orders delayed 2+ days", "cancelled orders last week" and "COD orders not shipped" are all `order_list` with different settings. Nobody writes new code per question.
 
-Today: **25 families**, 20 certified, 4 waiting for data, 1 to build next.
+Today: **30 families**, 25 certified, 4 waiting for data, 1 to build next.
 
 The library lives in `retail_intel/catalog/question_families.toml`. Each family has:
 - **status**: certified (tested tools today), build next (data exists, tool not built), or needs data (tells you what to ask the client for)
@@ -32,6 +32,8 @@ The library lives in `retail_intel/catalog/question_families.toml`. Each family 
 | Dispatch speed, cancellations and RTO rates | certified | How fast are we dispatching orders this month?; Is the warehouse keeping the 48-hour promise? | - |
 | Website traffic, conversion and checkout | certified | How is website conversion trending?; Is the checkout working properly? | - |
 | Decisions waiting and what came of past ones | certified | What is waiting for my approval?; Did the reorder we approved fix the stockout? | - |
+| Growth vs last year and month on month (fair comparisons) | certified | Are we growing versus last year?; How are we doing compared to the same time last year?; How did this month compare with last month? | - |
+| Which categories grow, which do not, and their health | certified | Which categories are growing and which are not?; How healthy is makeup?; Which category has too much stock? | - |
 | Contribution margin per order (CM1, CM2) | needs data | Are we making money on each order before marketing?; Is CM2 positive this month? | shipping and RTO cost per order, payment gateway and marketplace fees, ad spend by channel |
 
 ### Replenishment planner
@@ -51,6 +53,9 @@ The library lives in `retail_intel/catalog/question_families.toml`. Each family 
 |---|---|---|---|
 | Margin by product, category and period | certified | Which categories are below our margin target?; Worst 10 SKUs by margin last month | - |
 | Discounts that lose margin | certified | Did the Diwali sale lose us money?; Which discounts are below target margin? | - |
+| Are we on track for the month's margin target | certified | Are we on track for this month's margin target?; What will margin be at month end?; How do we close the margin gap? | - |
+| Discounts checked against approved offers | certified | Which discounts were not approved?; Were the deep discounts approved?; Which SKUs sold deeper than the approved offer? | - |
+| Aged stock to mark down | certified | What aged stock should we mark down?; Which products have more than 90 days of stock?; What should we discount to clear stock? | - |
 | Did the markdown work (lift, sell-through, margin given up) | build next | Did the 30% markdown on the eye cream clear the stock?; Are customers waiting for discounts? | markdown_effect: sales and margin before vs during a discount window, per SKU |
 | Returns by reason and category | certified | Why are returns high in makeup?; How many returns are shade mismatch? | - |
 

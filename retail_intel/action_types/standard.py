@@ -105,3 +105,50 @@ class VendorNote(ActionType):
                 f"a part shipment is possible.{_note(payload)}\n\nThank you.")
         return Draft(key, name, email, f"PO {r['po_no']} is {int(r['days_late'])} days late: please confirm dispatch",
                      body + SIGN, "", "", 1)
+
+
+@action_type
+class MarkdownOffer(ActionType):
+    name, label, risk = "markdown_offer", "Approve a markdown on aged stock", "medium"
+    description = ("Propose discounts on aged stock (from the aged-stock list, capped by the margin floor). On approval "
+                   "the offers are written to the approved-offers register, so these discounts are not flagged as "
+                   "leakage, and the merchandising lead is told to set them live.")
+    params = {"days": {"type": "integer", "description": "how long the markdown runs (default 30)"},
+              "message": {"type": "string"}}
+
+    def draft(self, conn, client, payload) -> Draft:
+        df, _ = worklist_rows(conn, client, "aged_stock_markdowns")
+        if df.empty:
+            raise ValueError("no aged stock needs a markdown")
+        key, name, email = resolve(client, "people:merchandiser")
+        days = int(payload.get("days", 30))
+        start = _as_of(conn)
+        end = (date.fromisoformat(start) + timedelta(days=days)).isoformat()
+        offer = df.assign(start=start, end=end)[["master_sku_id", "name", "category", "suggested_discount_pct", "start", "end",
+                                                 "days_of_cover", "excess_units", "units_cleared_30d", "cash_released_at_cost",
+                                                 "margin_after_discount_pct", "why"]]
+        cash = float(offer["cash_released_at_cost"].sum())
+        body = (f"Hello {name},\n\nPlease set these markdowns live from {start} to {end}. They clear aged stock (days of "
+                f"cover above the category threshold) and every discount keeps gross margin above the floor. Expected "
+                f"cash released in 30 days: about Rs {cash:,.0f} at cost (assumes the markdown elasticity in the "
+                f"definitions register).{_note(payload)}\n\n"
+                f"{table_preview(offer, ['name', 'suggested_discount_pct', 'days_of_cover', 'units_cleared_30d'])}")
+        return Draft(key, name, email, f"Markdown {len(offer)} aged SKUs to release about Rs {cash:,.0f}", body + SIGN,
+                     f"markdowns_{start}.csv", to_csv(offer), len(offer))
+
+    def on_approve(self, conn, action: dict) -> None:
+        """Approval IS the offer: write each line to the register, then refresh fact_offers."""
+        import io
+
+        import pandas as pd
+
+        from ..core.build_ops import build_commercial
+        rows = pd.read_csv(io.StringIO(action["attachment_csv"]), dtype={"master_sku_id": str})
+        for i, r in rows.iterrows():
+            conn.execute("""insert into offers_app (offer_id, name, scope, scope_value, max_discount_pct, start, "end",
+                            reason, approved_by, approved_on, action_id) values (?,?,?,?,?,?,?,?,?,?,?)""",
+                         (f"APP-{action['id']}-{i + 1}", f"Aged-stock markdown: {r['name']}", "sku", r["master_sku_id"],
+                          float(r["suggested_discount_pct"]), r["start"], r["end"], "aged_stock",
+                          action.get("decided_by") or "owner", r["start"], int(action["id"])))
+        conn.commit()
+        build_commercial(conn)

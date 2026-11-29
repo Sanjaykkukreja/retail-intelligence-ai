@@ -154,7 +154,7 @@ def test_fast_paths_belong_to_roles(pdb):
     ts = load_templates()
     assert Agent(pdb, None, template=ts["chief_of_staff"]).ask("Give me the briefing").pattern == "fast_path"
     r = Agent(pdb, None, template=ts["margin_control"]).ask("Give me the briefing")   # no briefing shortcut for this role
-    assert "get_briefing" not in r.tools_used and "discount_leakage" in r.tools_used
+    assert "get_briefing" not in r.tools_used and "discount_compliance" in r.tools_used
 
 
 def test_role_budget_comes_from_the_template(pdb):

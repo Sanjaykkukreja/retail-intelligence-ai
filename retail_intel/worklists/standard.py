@@ -51,3 +51,28 @@ def reorder_at_risk(conn, client):
 @worklist("reorder_all", "Every SKU at or below its reorder point", key="master_sku_id")
 def reorder_all(conn, client):
     return replenishment.reorder_plan(conn, client.policy_for)
+
+
+@worklist("unapproved_discounts", "SKUs sold at discounts deeper than any approved offer (last 28 days)", key="master_sku_id")
+def unapproved_discounts(conn, client):
+    from ..metrics.margin import unapproved_discounts as _u
+    return _u(conn)
+
+
+@worklist("aged_stock_markdowns", "Aged stock without an approved markdown yet", key="master_sku_id")
+def aged_stock_markdowns(conn, client):
+    from ..metrics.margin import aged_stock_markdowns as _a
+    df = _a(conn, client.policy_for)
+    return df[df["already_approved_offer"] == ""].reset_index(drop=True) if len(df) else df
+
+
+@worklist("month_margin_gap", "The month is projected below the margin target", key="month")
+def month_margin_gap(conn, client):
+    from ..metrics.margin import month_margin
+    m = month_margin(conn)
+    if m["on_track"]:
+        return pd.DataFrame(columns=["month"])
+    return pd.DataFrame([dict(month=m["month"], mtd_margin_pct=m["mtd_margin_pct"],
+                              projected_month_margin_pct=m["projected_month_margin_pct"],
+                              margin_target_pct=m["margin_target_pct"], gap_inr=f'{m["projected_gap_to_target_inr"]:,.0f}',
+                              unapproved_discount_cost_inr=f'{m["unapproved_discount_shortfall_mtd_inr"]:,.0f}', days_left=m["days_left"])])

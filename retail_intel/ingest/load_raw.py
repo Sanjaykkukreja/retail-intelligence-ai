@@ -26,8 +26,10 @@ SOURCES = [
     ("wms", "wms_dispatch", "raw_wms_dispatch"),
     ("crm", "crm_tickets", "raw_crm_tickets"),
     ("purchasing", "purchase_orders", "raw_purchase_orders"),
+    ("marketing", "approved_offers", "raw_approved_offers"),
+    ("history", "category_daily_history", "raw_category_history"),
 ]
-OPTIONAL = {"crm_tickets", "purchase_orders"}   # older data folders may not have these; agents needing them show "missing data"
+OPTIONAL = {"crm_tickets", "purchase_orders", "approved_offers", "category_daily_history"}   # older data folders may not have these; agents needing them show "missing data"
 
 
 def load_raw(conn, source_dir: str | Path) -> dict[str, int]:

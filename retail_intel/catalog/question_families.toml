@@ -243,3 +243,60 @@ examples = ["Why are customers complaining right now?", "Which tickets are past 
             "Are customers chasing orders stuck in the warehouse?"]
 match = '''complain|ticket|customer care|reply promise|where is my order|wismo|chasing'''
 gather = [{ tool = "complaint_drivers" }]
+
+# ------------------------------------------------------------------ growth and category health (chief of staff)
+[families.growth_vs_last_year]
+role = "chief_of_staff"
+label = "Growth vs last year and month on month (fair comparisons)"
+status = "certified"
+tools = ["business_review", "monthly_trend"]
+settings = []
+examples = ["Are we growing versus last year?", "How are we doing compared to the same time last year?",
+            "How did this month compare with last month?", "Is October really down or is it Diwali?"]
+match = '''last year|same (time|month|period) last|year[- ]on[- ]year|\byoy\b|month[- ]on[- ]month|\bmom\b|versus last month|vs last month|compar\w* (to|with) last month|are we growing'''
+gather = [{ tool = "business_review", args = {} }]
+
+[families.category_health]
+role = "chief_of_staff"
+label = "Which categories grow, which do not, and their health"
+status = "certified"
+tools = ["category_scorecard"]
+settings = ["days"]
+examples = ["Which categories are growing and which are not?", "How healthy is makeup?",
+            "Which category has too much stock?", "Days of cover by category"]
+match = '''categor(y|ies).{0,40}(grow|declin|health|doing|cover|struggl)|(grow|declin|health|struggl)\w*.{0,40}categor|days of cover by categ|how healthy (is|are)|health of (the )?\w+ (category|business)'''
+gather = [{ tool = "category_scorecard", args = {} }]
+
+# ------------------------------------------------------------------ margin control (daily checks)
+[families.month_margin]
+role = "margin_control"
+label = "Are we on track for the month's margin target"
+status = "certified"
+tools = ["month_margin_status"]
+settings = []
+examples = ["Are we on track for this month's margin target?", "What will margin be at month end?",
+            "How do we close the margin gap?"]
+match = '''margin target|on track.{0,30}margin|margin.{0,30}(month[- ]end|this month|gap|on track)'''
+gather = [{ tool = "month_margin_status", args = {} }]
+
+[families.discount_compliance]
+role = "margin_control"
+label = "Discounts checked against approved offers"
+status = "certified"
+tools = ["discount_compliance"]
+settings = ["period"]
+examples = ["Which discounts were not approved?", "Were the deep discounts approved?",
+            "Which SKUs sold deeper than the approved offer?"]
+match = '''(not|un)[- ]?approved|approved (offer|discount)|deeper than|discount.{0,30}(approv|allowed|authori)'''
+gather = [{ tool = "discount_compliance", args = { start = "$start", end = "$end" } }]
+
+[families.aged_stock]
+role = "margin_control"
+label = "Aged stock to mark down"
+status = "certified"
+tools = ["aged_stock_markdowns"]
+settings = []
+examples = ["What aged stock should we mark down?", "Which products have more than 90 days of stock?",
+            "What should we discount to clear stock?"]
+match = '''aged stock|mark ?down|\b\d+\+? days of (stock|cover)|clear(ance)? (stock|old)|discount.{0,30}(clear|excess|old) stock|(overstock|excess stock)'''
+gather = [{ tool = "aged_stock_markdowns", args = {} }]

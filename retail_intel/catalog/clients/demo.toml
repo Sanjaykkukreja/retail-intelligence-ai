@@ -20,6 +20,8 @@ review_days = 7              # how often we place orders (weekly)
 moq_units = 48               # vendor minimum per SKU
 case_pack = 12               # order in multiples of this
 min_daily_demand = 0.2       # ignore SKUs selling less than this a day
+markdown_after_days = 90     # stock covering more days than this is aged: consider a markdown
+markdown_floor_margin_pct = 20   # never suggest a discount that takes gross margin below this
 
 [inventory_policy.Skincare]
 vendor = "V01"
@@ -29,6 +31,7 @@ vendor = "V02"
 lead_time_days = 18
 [inventory_policy.Makeup]
 vendor = "V03"
+markdown_after_days = 120
 lead_time_days = 28
 moq_units = 24
 case_pack = 6
@@ -37,6 +40,7 @@ vendor = "V04"
 lead_time_days = 14
 [inventory_policy.Fragrance]
 vendor = "V05"
+markdown_after_days = 180
 lead_time_days = 35
 moq_units = 24
 case_pack = 6
@@ -55,6 +59,9 @@ email = "care@glowbasket.example"
 [directory.people.purchase_manager]
 name = "Purchase manager"
 email = "purchase@glowbasket.example"
+[directory.people.merchandiser]
+name = "Merchandising lead"
+email = "merch@glowbasket.example"
 [directory.people.finance_controller]
 name = "Finance controller"
 email = "finance@glowbasket.example"
@@ -74,3 +81,25 @@ email = "orders@puresuds.example"
 [directory.vendors.V05]
 name = "Attar House Fragrances"
 email = "orders@attarhouse.example"
+
+# Retail calendar: festive and sale periods. Month-on-month comparisons are only shown between months of the same kind.
+[[calendar]]
+name = "End of season sale 2024"
+start = 2024-11-25
+end = 2024-12-01
+kind = "sale"
+[[calendar]]
+name = "Diwali 2025"
+start = 2025-10-17
+end = 2025-10-26
+kind = "festive"
+[[calendar]]
+name = "End of season sale 2025"
+start = 2025-11-24
+end = 2025-11-30
+kind = "sale"
+[[calendar]]
+name = "Diwali sale 2026"
+start = 2026-11-01
+end = 2026-11-10
+kind = "festive"

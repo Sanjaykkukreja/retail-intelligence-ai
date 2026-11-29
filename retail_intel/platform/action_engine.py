@@ -179,6 +179,10 @@ def approve(conn, action_id: int, by: str, note: str = "", mailer=None) -> dict:
         conn.execute("update actions set status='sent', sent_at=?, delivery=?, result=? where id=?",
                      (_now(), delivery, result, int(action_id)))
         _event(conn, action_id, "sent", "system", f"{delivery}: {result}")
+        hook = getattr(ACTIONS.get(a["type"]), "on_approve", None)
+        if hook:                                                 # e.g. an approved markdown becomes an approved offer
+            hook(conn, get(conn, action_id))
+            _event(conn, action_id, "applied", "system", "recorded in the system after approval")
     except Exception as e:                                       # never lose the action: it stays visible as failed
         conn.execute("update actions set status='failed', result=? where id=?", (f"{type(e).__name__}: {e}", int(action_id)))
         _event(conn, action_id, "failed", "system", f"{type(e).__name__}: {e}")

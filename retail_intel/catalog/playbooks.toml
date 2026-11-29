@@ -69,3 +69,32 @@ type = "create_po_file"
 per = "vendor"
 vendor_id = "{vendor_id}"
 worklist = "reorder_at_risk"
+
+# ------------------------------------------------------------------ margin control (daily)
+[[playbooks]]
+id = "call_out_unapproved_discounts"
+agent = "margin_control"
+description = "SKUs sold at discounts deeper than any approved offer"
+when = { worklist = "unapproved_discounts", min_items = 1 }
+[[playbooks.actions]]
+type = "email_team"
+to = "people:merchandiser"
+worklist = "unapproved_discounts"
+subject = "{n} SKUs sold at discounts nobody approved"
+message = "These SKUs sold at discounts deeper than any approved offer in the register (festive sale, clearance, near-expiry or markdowns approved in the app). Please pull the discount back to the approved level, or if a clearance was agreed, add it to the offers register so it is not flagged again."
+
+[[playbooks]]
+id = "mark_down_aged_stock"
+agent = "margin_control"
+description = "Aged stock above the category's days-of-cover threshold has no approved markdown"
+when = { worklist = "aged_stock_markdowns", min_items = 1 }
+[[playbooks.actions]]
+type = "markdown_offer"
+days = 30
+
+[[playbooks]]
+id = "month_margin_below_target"
+agent = "margin_control"
+description = "The month is projected to land below the margin target"
+when = { worklist = "month_margin_gap", min_items = 1 }
+hand_over = { to = "chief_of_staff", worklist = "month_margin_gap", title = "Month projected at {projected_month_margin_pct}% margin vs {margin_target_pct}% target (Rs {gap_inr} short)", summary = "Unapproved discounts so far this month cost Rs {unapproved_discount_cost_inr}. I have called them out to merchandising and proposed markdowns only on aged stock.", requested = "Decide whether to hold sitewide offers for the {days_left} days left, and approve or reject the call-outs." }

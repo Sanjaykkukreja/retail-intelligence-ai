@@ -69,6 +69,15 @@ if not (Path(_SRC) / "crm" / "crm_tickets.csv").exists() and (Path(_SRC) / "bill
     with st.spinner("Adding customer tickets and purchase orders to the demo data (about a minute)..."):
         generate_extras(_SRC, _TRUTH, SynthConfig().end.isoformat())
         run_pipeline()
+# ... and no approved-offers register or last year's history (added 29 Nov, for margin control and the business review).
+if not ((Path(_SRC) / "marketing" / "approved_offers.csv").exists()
+        and (Path(_SRC) / "history" / "category_daily_history.csv").exists()) \
+        and (Path(_SRC) / "billing" / "billing_invoices.csv").exists():
+    from retail_intel.pipeline import run_pipeline
+    from retail_intel.synth.commercial_extras import generate_commercial
+    with st.spinner("Adding the approved-offers register and last year's sales history (about a minute)..."):
+        generate_commercial(_SRC, _TRUTH)
+        run_pipeline()
 
 conn = db.connect(DB_PATH)
 load_plugins()
@@ -86,6 +95,9 @@ def state_store(client_id: str, secret_fingerprint: str):
         s.ensure()
         c = db.connect(DB_PATH)
         n = s.restore(c)
+        if n.get("offers_app"):                              # markdowns approved earlier count as approved offers again
+            from retail_intel.core.build_ops import build_commercial
+            build_commercial(c)
         c.close()
         return s, f"History saved permanently · {sum(n.values())} records restored"
     except Exception as e:                                   # the app must still open if Supabase is down

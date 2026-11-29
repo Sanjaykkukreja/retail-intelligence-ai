@@ -47,3 +47,32 @@ def build_ops(conn) -> dict:
         out["fact_purchase_orders"] = len(p)
     conn.commit()
     return out
+
+
+def build_commercial(conn) -> dict:
+    """fact_offers (approved offers: client register + markdowns approved in this app) and fact_category_history
+    (prior-year daily sales by category, used only for dates before the first order in the order data)."""
+    out = {}
+    conn.execute("""create table if not exists offers_app (offer_id text, name text, scope text, scope_value text,
+                    max_discount_pct real, start text, "end" text, reason text, approved_by text, approved_on text,
+                    action_id integer)""")
+    parts = []
+    if db.table_exists(conn, "raw_approved_offers"):
+        r = db.read(conn, "select offer_id, name, scope, scope_value, max_discount_pct, start, \"end\", reason, "
+                          "approved_by, approved_on from raw_approved_offers")
+        parts.append(r.assign(source="register"))
+    a = db.read(conn, "select offer_id, name, scope, scope_value, max_discount_pct, start, \"end\", reason, approved_by, "
+                      "approved_on from offers_app")
+    parts.append(a.assign(source="approved in app"))
+    offers = pd.concat(parts, ignore_index=True)
+    offers["max_discount_pct"] = pd.to_numeric(offers["max_discount_pct"], errors="coerce")
+    db.write(conn, offers, "fact_offers")
+    out["fact_offers"] = len(offers)
+    if db.table_exists(conn, "raw_category_history"):
+        h = db.read(conn, "select * from raw_category_history")
+        for c in ("sales_ex_gst", "gross_margin", "units"):
+            h[c] = pd.to_numeric(h[c], errors="coerce")
+        db.write(conn, h[["date", "category", "sales_ex_gst", "gross_margin", "units"]], "fact_category_history")
+        out["fact_category_history"] = len(h)
+    conn.commit()
+    return out

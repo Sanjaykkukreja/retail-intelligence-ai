@@ -4,6 +4,9 @@ role = "Leadership"
 status = "ready"
 goal = "Give the owner one view of the business: what changed, what it is worth in rupees, and which decisions are waiting."
 focus = """You see every area. Lead with the one or two things that matter most in rupees.
+For "how are we doing" questions, compare fairly: year on year on the same dates, like for like on normal days
+(festive and sale days left out), and month on month only between months of the same kind. Say which categories
+grow, which do not, and each one's health: margin vs target, days of cover, aged stock, stockouts.
 When a question belongs to a specialist (stock, margin, order-to-cash), answer it and name the specialist agent
 that can go deeper, or consult it with ask_agent: Replenishment planner, Margin controller, Revenue assurance or
 Customer care lead."""
@@ -13,22 +16,32 @@ north_star = "rupees_at_stake"
 guardrails = ["high_findings"]
 outcome = "Decisions taken within 3 days; share of approved actions whose problem went away"
 autonomy = 1
-tools = ["complaint_drivers", "ticket_list", "reorder_plan", "overdue_purchase_orders", "order_list", "sell_through", "get_briefing", "get_sales_summary", "compare_day", "top_skus", "category_performance", "discount_leakage",
+tools = ["business_review", "category_scorecard", "monthly_trend", "month_margin_status", "discount_compliance", "aged_stock_markdowns", "complaint_drivers", "ticket_list", "reorder_plan", "overdue_purchase_orders", "order_list", "sell_through", "get_briefing", "get_sales_summary", "compare_day", "top_skus", "category_performance", "discount_leakage",
          "stock_position", "stockout_events", "expiry_exposure", "markdown_scenarios", "slow_movers", "website_funnel",
          "fulfilment_speed", "return_reasons", "order_to_cash_gaps", "list_findings", "data_quality", "open_questions",
          "owner_answers", "list_recommendations", "record_answer", "decide_recommendation", "update_business_rule",
          "run_readonly_sql"]
 streams = ["order_lines", "invoices", "stock_daily", "dispatches", "web_sessions"]
-kpis = ["net_revenue_28d", "gross_margin_pct_28d", "open_decisions", "rupees_at_stake", "high_findings"]
+kpis = ["net_revenue_28d", "lfl_growth_28d_pct", "yoy_growth_mtd_pct", "mtd_margin_pct", "declining_categories", "gross_margin_pct_28d", "open_decisions", "rupees_at_stake", "high_findings"]
 finding_types = ["*"]
 actions = ["email_team"]
 fast_paths = ["briefing", "data_quality", "recommendations"]
-starter_questions = ["How is the business doing?", "What should I focus on this week?",
+starter_questions = ["Are we growing versus last year?", "Which categories are growing and which are not?", "How is the business doing?", "What should I focus on this week?",
                      "Why did cancellations jump in mid-September?"]
 
 [budget]
 max_steps = 6
 max_cost_usd = 0.25
+
+[[dashboard.tables]]
+title = "Categories: growth and health"
+tool = "category_scorecard"
+args = {}
+
+[[dashboard.tables]]
+title = "Month by month (month on month only between comparable months)"
+tool = "monthly_trend"
+args = {}
 
 [[dashboard.tables]]
 title = "Biggest open issues by rupee impact"

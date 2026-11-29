@@ -19,9 +19,9 @@ from .models import ModelClient, Usage
 
 # ----------------------------------------------------------------------------- classification
 RULES = [  # (intent, weight, pattern) - order also breaks ties
-    ("briefing", 3, r"\bbrief(ing)?\b|how('?s| is| was) (my |the )?business|how('re| are| is) (we|things) doing|summar(y|ise|ize)|what should i (focus on|look at)\b|what should i do (today|this week|first|now)\b|"
+    ("briefing", 3, r"\bbrief(ing)?\b|how('?s| is| was) (my |the )?business|how('re| are| is) (we|things) doing(?!.{0,40}(compar|versus|\bvs\b|last (year|month)|same time))|summar(y|ise|ize)|what should i (focus on|look at)\b|what should i do (today|this week|first|now)\b|"
                     r"top (\d|three|five) (things|actions|priorities)|morning (report|summary|update)"),
-    ("recommendations", 3, r"\brecommendations?\b|\bapprov|\breject|pending decisions?|waiting for my (approval|decision)|action list"),
+    ("recommendations", 3, r"\brecommendations?\b|^(?!.*(discount|offer|markdown)).*?(\bapprov|\breject)|pending decisions?|waiting for my (approval|decision)|action list"),
     ("owner_input", 3, r"\b(was|is) (a |an )?(planned|intentional|deliberate|supplier delay)|\bthe reason (was|is)\b|"
                        r"\bnew stock arrives\b|\barrives? (on|by)?\s*\d|\bour (margin )?target is\b|\bset (the |our )?(margin|target)"),
     ("data_quality", 3, r"data (quality|health)|\breliable\b|\btrust\b|\bduplicat|\bsku map|\bmapping\b|reconcil|data mismatch|mismatch between (systems|the systems)|missing data|is the data complete|data (is )?complete"),

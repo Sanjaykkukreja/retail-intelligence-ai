@@ -507,6 +507,8 @@ def generate(out_dir: str | Path, truth_dir: str | Path, cfg: SynthConfig = Synt
     (truth_dir / "ground_truth.json").write_text(json.dumps(truth, indent=1))
     from .ops_extras import generate_extras          # CRM tickets and purchase orders, own seed: nothing above changes
     truth["extras"] = generate_extras(out_dir, truth_dir, END.isoformat())
+    from .commercial_extras import generate_commercial   # offers register and prior-year history, own seed
+    truth["commercial"] = generate_commercial(out_dir, truth_dir)
     return truth
 
 

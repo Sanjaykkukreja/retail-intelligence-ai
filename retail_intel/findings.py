@@ -136,22 +136,30 @@ def conversion_drop_findings(conn, as_of, first, monthly_rev, current_days=14):
 
 
 def leakage_findings(conn, as_of, start, end, target):
-    lk = sales.discount_leakage(conn, start, end, target)
+    """Deep discounts NOT covered by an approved offer (approved clearance and festive markdowns are a planned cost)."""
+    from .metrics.margin import discount_compliance
+    comp = discount_compliance(conn, start, end)["skus"]
+    if comp.empty:
+        return []
+    lk = comp[(comp["status"] != "approved") & (comp["lines"] >= 3) & (comp["gross_margin_pct"] < target)]
+    lk = lk.sort_values("shortfall_vs_target_inr", ascending=False).reset_index(drop=True)
     if lk.empty:
         return []
     dim = db.read(conn, "select master_sku_id, avg_unit_cost, mrp from dim_product")
     lk = lk.merge(dim, on="master_sku_id", how="left")
     # highest discount that still earns the target gross margin: 1 - cost / (mrp x (1 - target))
     lk["max_discount_for_target_pct"] = (100 * (1 - lk["avg_unit_cost"] / (lk["mrp"] * (1 - target / 100)))).clip(lower=0).round(1)
-    top = lk.head(10)[["name", "lines", "avg_discount_pct", "gross_margin_pct", "shortfall_vs_target_inr",
-                       "max_discount_for_target_pct"]]
+    top = lk.head(10)[["name", "lines", "avg_discount_pct", "approved_up_to_pct", "status", "gross_margin_pct",
+                       "shortfall_vs_target_inr", "max_discount_for_target_pct"]]
     impact = lk["shortfall_vs_target_inr"].sum()
     first_d, last_d = lk["first_date"].min(), lk["last_date"].max()
     return [_f(
         "discount_leakage", "all", first_d, "high" if impact >= 20000 else "medium",
-        f"{len(lk)} SKUs sold below the {target:.0f}% margin target at 25%+ discount ({first_d} to {last_d})", impact,
+        f"{len(lk)} SKUs sold below the {target:.0f}% margin target at discounts deeper than any approved offer "
+        f"({first_d} to {last_d})", impact,
         dict(skus=len(lk), total_shortfall_inr=round(impact, 2), worst=top.round(1).to_dict("records")),
-        "Were these deep discounts intentional (clearance) or a promotion set-up error? Who approved a 35% discount on thin-margin SKUs?",
+        "These discounts went deeper than the approved offer. Was a clearance agreed that is missing from the offers register, "
+        "or was the promotion set up wrongly?",
         "Set a discount floor per SKU = the largest discount that still earns the target margin (column max_discount_for_target_pct); "
         "exclude thin-margin SKUs from sitewide sales.",
         "Shortfall = target margin x revenue minus actual gross margin on lines discounted 25%+ (before refunds).",

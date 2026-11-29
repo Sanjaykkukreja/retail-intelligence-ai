@@ -122,6 +122,10 @@ class ClientConfig:
     default_agent: str = "chief_of_staff"
     inventory_policy: dict = field(default_factory=dict)      # default + per-category reorder rules
     directory: dict = field(default_factory=dict)             # people and vendors that actions may reach
+    calendar: list = field(default_factory=list)              # festive and sale periods (for fair comparisons)
+
+    def events(self) -> list[tuple[str, str, str, str]]:
+        return [(e["name"], str(e["start"]), str(e["end"]), e.get("kind", "festive")) for e in self.calendar]
 
     def policy_for(self, category: str) -> dict:
         """The default inventory policy with the category's overrides on top."""

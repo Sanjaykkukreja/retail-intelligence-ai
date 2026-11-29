@@ -2,13 +2,14 @@
 
 Consulting-first AI analyst for beauty D2C brands, built entirely on Claude. Pilot business: GlowBasket (synthetic data from three messy systems: website, billing, warehouse).
 
-## Status (28 Nov 2026)
+## Status (29 Nov 2026)
 - Live on Streamlit Community Cloud with Claude (Sonnet 5.5 answers, Haiku 5.5 routes).
 - Platform step 1 done: four role agents (Chief of staff, Replenishment planner, Margin controller, Revenue assurance) on one engine, plus two planned finance agents; control tower, role dashboards, agent catalog. 65 automated tests pass.
 - Permanent history (Supabase) is built and tested; it switches on when `SUPABASE_DB_URL` is in Streamlit Secrets.
 - Question library: 24 families (`docs/08_question_library.md`); every certified example question is routed correctly. 77 tests pass.
 - Demo polish done: 7 pages in 3 groups, own logo and look. App pages: Control tower, Ask an agent, Role dashboards, Decisions, Trends and stock, Agents and data, Usage and history.
 - Actions and teamwork built (29 Nov): Customer care agent, reorder planner with draft PO files, vendor notes, department hand-offs; agents consult each other and hand over cases; every action waits for approval (Decisions -> Approvals).
+- Margin control closed loop and business review built (29 Nov): discounts checked against approved offers, month margin vs target, aged-stock markdowns by product type that become approved offers on approval; growth vs last year, like for like, fair month on month, category scorecard (`docs/10_margin_and_business_review.md`). 95 tests pass.
 - Next: an email account for real sends (optional), then the Zoho Books connector.
 - Not yet checked: the new screens in a real browser (they run against a stand-in in tests).
 

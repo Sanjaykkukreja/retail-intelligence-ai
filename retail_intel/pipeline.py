@@ -39,8 +39,9 @@ def run_pipeline(source_dir: str | Path = SOURCE_DIR, db_path: str | Path = DB_P
         conn.close()
         return result
     result["steps"]["core"] = build_core(conn)
-    from .core.build_ops import build_ops
+    from .core.build_ops import build_commercial, build_ops
     result["steps"]["ops"] = build_ops(conn)            # tickets and purchase orders, when those sources exist
+    result["steps"]["commercial"] = build_commercial(conn)   # approved offers and prior-year history
     rec = check_core_reconciles(conn)
     result["reconciliation"] = rec
     if not bool(rec["ok"].iloc[0]):

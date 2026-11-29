@@ -35,6 +35,7 @@ STATE_TABLES = {
     "action_events": "append",
     "cases": "replace",
     "case_events": "append",
+    "offers_app": "append",
 }
 
 SCHEMA = """create table if not exists ria_state (
