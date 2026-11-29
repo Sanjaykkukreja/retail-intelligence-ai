@@ -20,7 +20,7 @@ guardrails = ["net_revenue_28d", "gross_margin_pct_28d"]
 outcome = "Unapproved discount cost in the 28 days after a call-out, versus before; month margin vs target; aged stock value cleared"
 autonomy = 1
 tools = ["discount_compliance", "month_margin_status", "aged_stock_markdowns", "category_scorecard", "sell_through",
-         "discount_leakage", "category_performance", "top_skus", "get_sales_summary", "compare_day", "return_reasons",
+         "discount_leakage", "channel_economics", "category_performance", "top_skus", "get_sales_summary", "compare_day", "return_reasons",
          "markdown_scenarios", "list_findings", "open_questions", "owner_answers", "record_answer",
          "list_recommendations", "decide_recommendation", "update_business_rule"]
 streams = ["products", "order_lines", "invoices", "refunds"]

@@ -52,7 +52,9 @@ def extend(src_dir: str | Path, truth_dir: str | Path, through: date = THROUGH, 
     rng = np.random.default_rng(seed)
     days = [start + timedelta(d) for d in range((through - start).days + 1)]
 
-    bill = _read(src, "billing/billing_invoices.csv")
+    bill_all = _read(src, "billing/billing_invoices.csv")
+    site = bill_all["channel"].isin(["", "website"]) if "channel" in bill_all.columns else pd.Series(True, bill_all.index)
+    bill, bill_ch = bill_all[site], bill_all[~site]          # channel settlement lines are extended separately
     disp = _read(src, "wms/wms_dispatch.csv")
     snaps = _read(src, "wms/wms_stock_snapshots.csv")
     rec = _read(src, "wms/wms_receipts.csv")
@@ -116,7 +118,8 @@ def extend(src_dir: str | Path, truth_dir: str | Path, through: date = THROUGH, 
                                  barcode=bc, item_description=p["item_description"], qty=str(q), mrp=str(mrp),
                                  discount_amt="0.0", taxable_value=str(tv), tax_rate=str(int(tr)),
                                  tax_amt=str(round(tv * tr / 100, 2)), total_amt=str(round(tv * (1 + tr / 100), 2)),
-                                 status="paid", payment_mode="Prepaid"))
+                                 status="paid", payment_mode="Prepaid", **({"channel": "website", "orders": "1"}
+                                                                           if "channel" in bill.columns else {})))
 
     # ---- receipts: the POs that land ---------------------------------------------------------------------------------
     arrivals: dict[date, list] = {}
@@ -223,7 +226,7 @@ def extend(src_dir: str | Path, truth_dir: str | Path, through: date = THROUGH, 
                             status="open", first_response_at="", closed_at="", subject=f"Where is my order {ref}?"))
 
     # ---- write ---------------------------------------------------------------------------------------------------------
-    _write(pd.concat([bill, pd.DataFrame(new_bill)], ignore_index=True), src, "billing/billing_invoices.csv")
+    _write(pd.concat([bill, pd.DataFrame(new_bill), bill_ch], ignore_index=True), src, "billing/billing_invoices.csv")
     _write(pd.concat([disp, pd.DataFrame(new_disp)], ignore_index=True), src, "wms/wms_dispatch.csv")
     _write(pd.concat([snaps, pd.DataFrame(new_snap)], ignore_index=True), src, "wms/wms_stock_snapshots.csv")
     _write(pd.concat([rec, pd.DataFrame(new_rec)], ignore_index=True), src, "wms/wms_receipts.csv")
@@ -232,7 +235,9 @@ def extend(src_dir: str | Path, truth_dir: str | Path, through: date = THROUGH, 
     _write(pd.concat([sess, pd.DataFrame(new_sess)], ignore_index=True), src, "website/web_sessions.csv")
     _write(pd.concat([tix, pd.DataFrame(new_tix)], ignore_index=True), src, "crm/crm_tickets.csv")
     _write(pos, src, "purchasing/purchase_orders.csv")
-    out = dict(added_days=len(days), first=days[0].isoformat(), last=days[-1].isoformat(),
+    from .channels import extend_channels                   # marketplaces and quick commerce, when the data has them
+    ch_lines = extend_channels(src, days)
+    out = dict(added_days=len(days), channel_lines=ch_lines, first=days[0].isoformat(), last=days[-1].isoformat(),
                old_stuck_dispatched=sorted(freed), new_stuck=stuck_new, billed_unbilled=sorted(to_bill),
                received=sorted(RECEIVE), new_stockout_wms=run_out,
                new_stockout_barcode=wms_to_bc.get(run_out), new_orders=ref_no)

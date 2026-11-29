@@ -354,6 +354,22 @@ def data_rows(conn, client, key: str, with_age: bool = False) -> pd.DataFrame:
             df.insert(0, "new", df["first_seen"].eq(last) & (len(set(seen.values())) > 1))
             df = df.sort_values("first_seen", na_position="last").reset_index(drop=True)
         return df
+    if typ == "channel_margin":                                 # the channel's P&L month by month
+        from ..metrics import pnl
+        from ..metrics.common import as_of, shift
+        t = as_of(conn)
+        ch = key.split(":", 1)[1]
+        c = pnl.components(conn, shift(t, -180), t, client)
+        c = c[c["channel"] == ch]
+        if len(c):
+            c = c.assign(gross_margin=c["net"] - c["cogs"],
+                         cost_to_serve=c["commission"] + c["shipping"] + c["payment"] + c["packaging"])
+            c["cm2"] = c["gross_margin"] - c["cost_to_serve"] - c["marketing"]
+            c["roas"] = (c["net"] / c["marketing"].where(c["marketing"] > 0)).round(2)
+            c["cm2_pct"] = (100 * c["cm2"] / c["net"]).round(1)
+            c = c.round({"net": 0, "gross_margin": 0, "cost_to_serve": 0, "marketing": 0, "cm2": 0})
+            return c[["month", "net", "gross_margin", "cost_to_serve", "marketing", "roas", "cm2", "cm2_pct"]].rename(
+                columns={"net": "net_revenue"}).reset_index(drop=True)
     if db.table_exists(conn, "findings"):
         f = db.read(conn, "select evidence_json from findings where id like ? order by is_current desc, id desc limit 1",
                     (key + "%",))

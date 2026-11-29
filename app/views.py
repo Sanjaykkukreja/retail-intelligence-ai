@@ -962,6 +962,99 @@ def page_trends():
         table(inventory.slow_movers(S.conn, S.today).round(1))
 
 
+# ------------------------------------------------------------------------------------------------ Business
+def _periods(today: str) -> dict:
+    t = pd.Timestamp(today)
+    m0 = t.replace(day=1)
+    lm_end = m0 - pd.Timedelta(days=1)
+    f = lambda d: d.date().isoformat()
+    return {"Last full month": (f(lm_end.replace(day=1)), f(lm_end)), "Month to date": (f(m0), today),
+            "Last 3 full months": (f((m0 - pd.DateOffset(months=3))), f(lm_end)),
+            "Last 12 months": (shift(today, -364), today)}
+
+
+def page_business():
+    from retail_intel.metrics import customers as cu, pnl
+    page_header("Business", "Profit and loss from sales to EBITDA, what each channel leaves after fees and ads, and "
+                "how many customers come back.")
+    tab_pl, tab_ch, tab_cu, tab_fn = st.tabs(["P&L", "Channels", "Customers", "Website funnel"])
+    per = _periods(S.today)
+    with tab_pl:
+        c1, c2 = st.columns([3, 2])
+        pick = c1.segmented_control("Period", list(per), default="Last full month", key="pl_period") or "Last full month"
+        by = c2.segmented_control("Columns", ["Month", "Channel"], default="Channel", key="pl_by") or "Channel"
+        start, end = per[pick]
+        sm = pnl.summary(S.conn, start, end, S.client)
+        if not sm:
+            st.info("No sales in this period.")
+        else:
+            cols = st.columns(5)
+            cols[0].metric("Net revenue", fmt_value(sm["net_revenue"], "inr"))
+            cols[1].metric("Gross margin", f"{sm['gross_margin_pct']:.1f}%", help="Net revenue minus the cost of goods")
+            cols[2].metric("After cost to serve (CM1)", f"{sm['cm1_pct']:.1f}%",
+                           help="After channel commission, shipping, payment gateway, COD and packaging")
+            if "cm2_pct" in sm:
+                cols[3].metric("After marketing (CM2)", f"{sm['cm2_pct']:.1f}%", help="After ad spend and influencers")
+            if "ebitda" in sm:
+                cols[4].metric("EBITDA", fmt_value(sm["ebitda"], "inr"), f"{sm['ebitda_pct']:.1f}% of net revenue",
+                               delta_color="normal" if sm["ebitda"] >= 0 else "inverse", help="After fixed costs")
+            stt = pnl.statement(S.conn, start, end, by.lower(), S.client)
+            show = (stt.drop(columns=["% of net revenue"]) / 1e5).round(1)
+            show["% of net revenue"] = stt["% of net revenue"]
+            show = show.reset_index()
+            st.caption(f"{start} to {end}. Rupees lakh, ex-GST; costs are negative. "
+                       + ("Fixed costs and EBITDA are for the business as a whole." if by == "Channel" else ""))
+            bold = set(pnl.TOTALS)
+            st.dataframe(show.style.apply(lambda r: ["font-weight:700" if r["line"] in bold else "" for _ in r], axis=1)
+                         .format(precision=1, na_rep=""), hide_index=True, height=35 * (len(show) + 1) + 3)
+            st.caption(sm["rates_note"] + " Edit them in the client setup ([pnl.channels.*]).")
+        tr = pnl.monthly_trend(S.conn, shift(S.today, -364), S.today, S.client)
+        if len(tr):
+            with st.container(border=True):
+                card_title("Margins month by month", "% of net revenue")
+                st.line_chart(tr.set_index("month")[[c for c in ["gross_margin_pct", "cm1_pct", "cm2_pct", "ebitda_pct"]
+                                                     if c in tr]].rename(columns=pretty_name), color=CHART, height=260)
+    with tab_ch:
+        pick = st.segmented_control("Period", list(per), default="Last 3 full months", key="ch_period") or "Last 3 full months"
+        start, end = per[pick]
+        ce = pnl.channel_economics(S.conn, start, end, S.client)
+        if len(ce):
+            st.caption(f"{start} to {end}. Cost to serve = commission and fees, shipping, payment gateway and COD, packaging. "
+                       "ROAS = net revenue per rupee of ads.")
+            table(ce)
+            with st.container(border=True):
+                card_title("Where each channel's rupee goes", "% of net revenue")
+                st.bar_chart(ce.set_index("channel")[["cm2_pct", "cost_to_serve_pct"]].rename(columns=pretty_name),
+                             color=CHART[:2], height=260, stack=False)
+    with tab_cu:
+        sm = cu.summary(S.conn, shift(S.today, -27), S.today)
+        if not sm:
+            st.info("No website customers in the data.")
+        else:
+            c = st.columns(4)
+            c[0].metric("Customers, last 28 days", f"{sm['customers']:,}")
+            c[1].metric("New", f"{sm['new_customers']:,}")
+            c[2].metric("Orders from returning customers", f"{sm['repeat_order_pct']:.1f}%")
+            c[3].metric("Ever ordered twice or more", f"{sm['ordered_twice_or_more_pct']:.1f}%",
+                        help=f"Of {sm['customers_all_time']:,} customers in the data")
+            st.caption(sm["note"])
+            mo = cu.monthly(S.conn, S.today)
+            with st.container(border=True):
+                card_title("Customers per month", "New and returning (website)")
+                st.bar_chart(mo.set_index("month")[["new_customers", "returning_customers"]].rename(columns=pretty_name),
+                             color=CHART[:2], height=260)
+            table(mo)
+            st.markdown("**Do new customers come back?** Share of each month's new customers who ordered again later")
+            table(cu.cohorts(S.conn, S.today))
+    with tab_fn:
+        f = cu.funnel_monthly(S.conn, S.today)
+        if len(f):
+            with st.container(border=True):
+                card_title("Website conversion", "Orders per 100 sessions")
+                st.line_chart(f.set_index("month")[["conversion_pct"]].rename(columns=pretty_name), color=CHART[0], height=220)
+            table(f)
+
+
 # ------------------------------------------------------------------------------------------------ Admin
 def people_and_access():
     """Who may sign in and with which role; who receives the agents' emails."""
@@ -1086,6 +1179,33 @@ def schedule_settings():
         table(r.rename(columns={"ts": "when (UTC)", "new_items": "new"})[["when (UTC)", "trigger", "source", "new", "summary"]])
 
 
+def demo_reset_panel():
+    """Admins on the built-in demo: start the demo again from a clean slate."""
+    from retail_intel.platform.catalog import is_demo
+    if not is_demo() or not allowed("manage_members"):
+        return
+    st.markdown("**Reset the demo**")
+    st.caption("Builds the demo data again (a year of sales to 29 Nov 2026) and clears every issue, action, question "
+               "and agent run, then runs the agents once. People, sign-ins, email addresses, tiles and the schedule "
+               "stay. Takes about two minutes; the app is busy meanwhile.")
+    sure = st.checkbox("Yes, clear the demo history", key="reset_sure")
+    if st.button("Reset demo", icon=":material/restart_alt:", disabled=not sure, key="reset_demo"):
+        from retail_intel.config import SOURCE_DIR, TRUTH_DIR
+        from retail_intel.platform import demo_reset, scheduler as sc
+        with st.spinner("Rebuilding the demo..."):
+            r = demo_reset.rebuild_data(SOURCE_DIR, TRUTH_DIR, S.db_path)
+            if r["status"] != "ok":
+                st.error("The data check stopped the rebuild:\n\n" + r["blockers"].to_string(index=False))
+                return
+            demo_reset.clear_state(S.conn, getattr(S, "store", None))
+            sc.run_routine(S.conn, S.client, S.agents, "demo reset", "app")
+            S.persist()
+        st.cache_data.clear()
+        st.session_state.pop("reset_sure", None)
+        st.success("Demo reset.")
+        st.rerun()
+
+
 def page_setup():
     page_header("Agents and data", "Which agents run and what data they need, the rules behind every number, "
                 "and whether the data can be trusted.")
@@ -1095,6 +1215,7 @@ def page_setup():
         people_and_access()
     with tab_sched:
         schedule_settings()
+        demo_reset_panel()
     with tab_agents:
         have = available_streams(S.client)
         rows = []

@@ -37,7 +37,8 @@ def order_frame(conn) -> pd.DataFrame:
     lines = db.read(conn, """select l.order_ref, l.order_date, l.master_sku_id, l.qty, l.taxable_value, l.payment_mode,
                                     l.is_cancelled, l.is_rto, l.wms_status, l.received_at, l.dispatched_at,
                                     l.dispatch_hours, p.category
-                             from fact_order_line l left join dim_product p using (master_sku_id)""")
+                             from fact_order_line l left join dim_product p using (master_sku_id)
+                             where coalesce(l.channel, 'website') = 'website'""")
     stock = db.read(conn, "select date, master_sku_id, sum(qty) as on_hand from fact_inventory_daily group by 1, 2")
     lines = lines.merge(stock, left_on=["order_date", "master_sku_id"], right_on=["date", "master_sku_id"], how="left")
     lines["oos"] = lines["on_hand"].fillna(0) <= 0

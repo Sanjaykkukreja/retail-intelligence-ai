@@ -130,6 +130,13 @@ class StateStore:
                 self._marks[t] = rows[-1][0]
         return sent
 
+    def clear(self, tables: list[str]) -> None:
+        """Delete these tables' saved rows (demo reset)."""
+        self._run(lambda cur: cur.execute("delete from ria_state where client = %s and tbl = any(%s)",
+                                          (self.client, list(tables))))
+        for t in tables:
+            self._marks.pop(t, None)
+
     def restore(self, conn) -> dict:
         """Load saved state into the local database (run once when the app starts)."""
         def work(cur):

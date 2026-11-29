@@ -11,7 +11,8 @@ def run_rate(conn, as_of: str, days: int = 28) -> pd.Series:
     """Average units demanded per day over the last `days` (paid lines, cancellations excluded)."""
     df = db.read(conn, """
         select master_sku_id, sum(qty) as units from fact_order_line
-        where status = 'paid' and order_date between ? and ? group by master_sku_id""", (shift(as_of, -days + 1), as_of))
+        where status = 'paid' and coalesce(channel, 'website') = 'website'
+          and order_date between ? and ? group by master_sku_id""", (shift(as_of, -days + 1), as_of))
     return (df.set_index("master_sku_id")["units"] / days).rename("run_rate")
 
 

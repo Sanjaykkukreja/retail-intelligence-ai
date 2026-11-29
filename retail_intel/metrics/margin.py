@@ -36,7 +36,8 @@ def discount_compliance(conn, start: str, end: str) -> dict:
     deep, target = float(ctx["deep_discount_pct"]), float(ctx["gross_margin_target_pct"])
     lines = db.read(conn, """select f.order_date, f.master_sku_id, p.name, p.category, f.qty, f.discount_pct,
                                     f.taxable_value, f.cogs from fact_order_line f join dim_product p using (master_sku_id)
-                             where f.recognized = 1 and f.discount_pct >= ? and f.order_date between ? and ?""",
+                             where f.recognized = 1 and f.discount_pct >= ? and f.order_date between ? and ?
+                               and coalesce(f.channel, 'website') = 'website'""",       # the offers register is for our website
                     (deep - 0.01, start, end))
     if lines.empty:
         return dict(deep_discount_rule_pct=deep, skus=pd.DataFrame(), totals={})

@@ -18,13 +18,19 @@ from ..metrics.common import context
 def billing_dedup(conn) -> pd.DataFrame:
     b = db.read(conn, "select * from raw_billing_invoices")
     b = b.drop_duplicates(["invoice_no", "line_no"], keep="first").copy()
+    if "channel" not in b.columns:                         # older exports: everything is the own website
+        b["channel"] = "website"
+    b["channel"] = b["channel"].replace("", "website").fillna("website")
     b["order_ref_n"] = norm_ref(b["order_ref"])
     b["order_date"] = b["invoice_ts"].str[:10]
     return b
 
 
 def build_order_xref(conn, as_of: str | None = None) -> pd.DataFrame:
+    """Website orders across billing, warehouse and web analytics. Marketplace and quick-commerce sales are fulfilled
+    by the channel (or bought in bulk), so they are not expected in our warehouse or our web analytics."""
     b = billing_dedup(conn)
+    b = b[b["channel"] == "website"]
     bo = b.groupby("order_ref_n").agg(order_date=("order_date", "first"), billing_status=("status", "first")).reset_index()
     w = db.read(conn, "select order_ref, status from raw_wms_dispatch")
     w["order_ref_n"] = norm_ref(w["order_ref"])

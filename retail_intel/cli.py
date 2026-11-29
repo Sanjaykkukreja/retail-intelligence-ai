@@ -86,10 +86,12 @@ def _tick(force: bool = False) -> int:
         from pathlib import Path
 
         from .pipeline import run_pipeline
-        if not (Path(SOURCE_DIR) / "billing" / "billing_invoices.csv").exists():
-            from .synth.generate import generate
-            generate(SOURCE_DIR, TRUTH_DIR)                          # demo client; a real client pulls from connectors
-        r = run_pipeline()
+        from .platform.catalog import is_demo
+        if is_demo():                                                # the same demo data as the app (Rs 25 Cr, to 29 Nov)
+            from .platform.demo_reset import rebuild_data
+            r = rebuild_data(SOURCE_DIR, TRUTH_DIR, DB_PATH)
+        else:                                                        # a real client pulls from its connectors
+            r = run_pipeline()
         if r["status"] != "ok":
             print("Data check stopped the run:\n", r["blockers"].to_string(index=False))
             return 1

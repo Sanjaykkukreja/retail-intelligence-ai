@@ -28,6 +28,8 @@ def fmt_value(v, unit: str) -> str:
         return f"{v:.1f}%"
     if unit == "hours":
         return f"{v:.1f} h"
+    if unit == "x":
+        return f"{v:.1f}x"
     if unit == "usd":
         return f"${v:.2f}"
     return f"{v:,.0f}"

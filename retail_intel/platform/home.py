@@ -16,8 +16,10 @@ from .dashboards import fmt_value, kpi_values, recommendations_by_agent
 from .registry import KPIS, load_plugins
 
 MAX_TILES = 6
-DEFAULT_TILES = ["net_revenue_28d", "lfl_growth_28d_pct", "mtd_margin_pct", "rupees_at_stake",
-                 "stockout_lost_sales", "tickets_over_sla"]
+DEFAULT_TILES = ["net_revenue_28d", "lfl_growth_28d_pct", "mtd_margin_pct", "ebitda_pct_28d", "rupees_at_stake",
+                 "stockout_lost_sales"]
+NO_PNL_SWAP = {"ebitda_pct_28d": "tickets_over_sla"}     # without ad spend and fixed costs, show this instead
+BUSINESS_TILES = {"ebitda_pct_28d", "cm2_pct_28d", "marketing_roas_28d", "repeat_order_pct_28d", "new_customers_28d"}
 
 
 # ------------------------------------------------------------------------------------------------ tiles
@@ -35,7 +37,12 @@ def get_tiles(conn, user: str = "") -> list[str]:
     _ensure_prefs(conn)
     r = (conn.execute("select value from ui_prefs where key = ?", (_tile_key(user),)).fetchone()
          or conn.execute("select value from ui_prefs where key = 'tiles'").fetchone())
-    names = json.loads(r[0]) if r else DEFAULT_TILES
+    if r:
+        names = json.loads(r[0])
+    else:
+        from .. import db
+        full = db.table_exists(conn, "fact_opex") and db.table_exists(conn, "fact_ad_spend")
+        names = [n if full else NO_PNL_SWAP.get(n, n) for n in DEFAULT_TILES]
     return [n for n in names if n in KPIS.names()][:MAX_TILES] or DEFAULT_TILES
 
 
@@ -68,6 +75,8 @@ ISSUE_TILES = {"open_decisions", "rupees_at_stake", "high_findings"}
 def tile_target(name: str, agents, here: str | None = None, label: str = "") -> tuple[str, dict, str]:
     """Where a tile leads, and the link text. Issue counts open the waiting issues (for this role on a role page);
     a number owned by another role opens that role; a role's own number opens a question to its agent."""
+    if name in BUSINESS_TILES:
+        return "Business", {}, "Open P&L"
     if name in ISSUE_TILES:
         state = {"iss_view": "Open", "iss_role": "All roles"}
         here_t = next((t for t in agents if t.id == here), None)
@@ -94,6 +103,9 @@ def tiles(conn, agents, user: str = "") -> list[dict]:
             gap = float(v) - target
             note, tone = (f"{abs(gap):.1f} pts {'above' if gap >= 0 else 'under'} the {target:.0f}% target",
                           "good" if gap >= 0 else "bad")
+        elif v is not None and k["name"] in ("ebitda_pct_28d", "cm2_pct_28d"):
+            note, tone = ("of net sales, after all costs" if k["name"] == "ebitda_pct_28d" else "after fees and ads",
+                          "good" if float(v) >= 0 else "bad")
         elif v is not None and k["unit"] == "pct" and "growth" in k["name"]:
             note = ("festive and sale days left out" if "lfl" in k["name"] else "same dates last year")
             tone = "good" if float(v) > 0 else "bad"
@@ -173,6 +185,21 @@ def story(conn, client, agents, review: dict | None = None) -> dict:
             seg += [("; " if growing else "", ""), (f"{' and '.join(declining)} {'is' if len(declining) == 1 else 'are'} shrinking", "bad")]
             follow.append((f"Why is {declining[0]} declining and how healthy is it?", "chief_of_staff"))
         seg += [(". ", "")]
+    from .. import db as _db
+    if _db.table_exists(conn, "fact_opex") and _db.table_exists(conn, "fact_ad_spend"):   # the P&L in one sentence
+        from ..metrics import pnl
+        from ..metrics.common import as_of, shift
+        t = as_of(conn)
+        ps = _safe(lambda: pnl.summary(conn, shift(t, -27), t, client), {}) or {}
+        ce = _safe(lambda: pnl.channel_economics(conn, shift(t, -27), t, client), pd.DataFrame())
+        if "ebitda_pct" in ps:
+            e = ps["ebitda_pct"]
+            seg += [("After all costs the business is ", ""),
+                    (f"{'making' if e >= 0 else 'losing'} {abs(e):.1f}% of sales", "good" if e >= 0 else "bad")]
+            losers = list(ce[ce["cm2_pct"] < -2]["channel"]) if len(ce) else []
+            seg += [(f"; {' and '.join(losers)} lose{'s' if len(losers) == 1 else ''} money after fees and ads"
+                     if losers else "", "bad" if losers else ""), (". ", "")]
+            follow.append(("Are we making money, and which channel loses money?", "chief_of_staff"))
     from . import issues
     _all = issues.list_issues(conn, agents)
     waiting = list(_all[_all["status"] == "open"]["key"]) if len(_all) else []

@@ -23,7 +23,8 @@ def daily_fulfilment(conn, start: str, end: str) -> pd.DataFrame:
     sla = context(conn)["dispatch_sla_hours"]
     o = db.read(conn, """
         select order_ref, order_date, max(dispatch_hours) as hours, max(is_cancelled) as cancelled, max(is_rto) as rto
-        from fact_order_line where order_date between ? and ? group by order_ref, order_date""", (start, end))
+        from fact_order_line where order_date between ? and ? and coalesce(channel, 'website') = 'website'
+        group by order_ref, order_date""", (start, end))
     g = o.groupby("order_date")
     out = pd.DataFrame({
         "orders": g["order_ref"].count(),

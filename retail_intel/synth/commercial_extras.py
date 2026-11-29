@@ -57,7 +57,8 @@ def generate_commercial(out_dir: str | Path, truth_dir: str | Path) -> dict:
     of.to_csv(out_dir / "marketing" / "approved_offers.csv", index=False)
 
     # ---------------------------------------------------------------- prior-year daily summary by category
-    bill = pd.read_csv(out_dir / "billing" / "billing_invoices.csv", dtype={"barcode": str})
+    bill = pd.read_csv(out_dir / "billing" / "billing_invoices.csv", dtype={"barcode": str, "customer_id": str},
+                       low_memory=False)
     bill = bill[bill["status"] == "paid"].drop_duplicates(["invoice_no", "line_no"])
     cat = prods.set_index("barcode")["category"]
     bill["category"] = bill["barcode"].map(cat)

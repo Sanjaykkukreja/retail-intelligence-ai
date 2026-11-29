@@ -9,7 +9,8 @@ from .common import shift
 
 def summary(conn, start: str, end: str) -> dict:
     r = db.read(conn, """
-        select count(distinct case when recognized then order_ref end) as orders,
+        select count(distinct case when recognized and coalesce(channel, 'website') = 'website' then order_ref end)
+                 + coalesce(sum(case when recognized then channel_orders end), 0) as orders,
                coalesce(sum(case when recognized then qty end), 0) as units,
                coalesce(sum(case when recognized then gross_value end), 0) as gross_sales,
                coalesce(sum(case when recognized then discount_amt end), 0) as discounts,
@@ -31,7 +32,8 @@ def summary(conn, start: str, end: str) -> dict:
 def daily(conn, start: str, end: str) -> pd.DataFrame:
     return db.read(conn, """
         select order_date as date,
-               count(distinct case when recognized then order_ref end) as orders,
+               count(distinct case when recognized and coalesce(channel, 'website') = 'website' then order_ref end)
+                 + coalesce(sum(case when recognized then channel_orders end), 0) as orders,
                sum(net_revenue) as net_revenue, sum(cogs) as cogs, sum(gross_margin) as gross_margin
         from fact_order_line where order_date between ? and ? group by order_date order by order_date""", (start, end))
 

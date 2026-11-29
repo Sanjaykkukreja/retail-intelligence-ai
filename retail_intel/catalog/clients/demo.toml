@@ -116,3 +116,16 @@ window_end = "21:00"
 days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 tz = "Asia/Kolkata"
 email_summary = false
+
+# Channel rates for the P&L (% of sales ex-GST, rupees per order or unit). Typical Indian rates for a beauty brand:
+# replace with the client's contracts. Anything left out uses the defaults in retail_intel/metrics/pnl.py.
+[pnl.channels.website]
+shipping_per_order = 65
+pg_pct = 2.0
+cod_fee = 40
+packaging_per_order = 18
+
+[pnl.channels.amazon]
+commission_pct = 14
+fee_per_order = 25
+shipping_per_order = 55

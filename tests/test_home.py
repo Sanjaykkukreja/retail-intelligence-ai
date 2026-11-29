@@ -24,12 +24,13 @@ def client():
 
 def test_tiles_default_choose_reset_and_are_saved_permanently(conn, client):
     agents = active_agents(client)
-    assert home.get_tiles(conn) == home.DEFAULT_TILES and len(home.tiles(conn, agents)) == 6
+    site_only = [home.NO_PNL_SWAP.get(n, n) for n in home.DEFAULT_TILES]       # the test data has no P&L costs
+    assert home.get_tiles(conn) == site_only and len(home.tiles(conn, agents)) == 6
     picked = home.set_tiles(conn, ["aged_stock_value", "not_a_kpi", "mtd_margin_pct", "aged_stock_value"] +
                             home.DEFAULT_TILES)
     assert picked[:2] == ["aged_stock_value", "mtd_margin_pct"] and len(picked) == home.MAX_TILES   # unknown, dupes dropped
     assert [t["name"] for t in home.tiles(conn, agents)] == picked
-    assert home.set_tiles(conn, None) == home.DEFAULT_TILES                                       # reinstate defaults
+    assert home.set_tiles(conn, None) == site_only                                                # reinstate defaults
     assert STATE_TABLES.get("ui_prefs") == "replace"                                              # survives restarts
 
 

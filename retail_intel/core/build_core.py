@@ -59,6 +59,9 @@ def build_core(conn) -> dict[str, int]:
     for c in ("qty", "mrp", "discount_amt", "taxable_value", "tax_amt", "total_amt", "tax_rate"):
         b[c] = b[c].astype(float)
     b["gross_value"] = b["qty"] * b["mrp"]
+    # a channel settlement line covers many shoppers' orders; a website line belongs to one order
+    n_orders = pd.to_numeric(b["orders"], errors="coerce").fillna(1.0) if "orders" in b.columns else pd.Series(1.0, b.index)
+    b["channel_orders"] = n_orders.where(b["channel"] != "website", 0.0)
     ol = b.merge(wl, on=["order_ref_n", "master_sku_id"], how="left")
 
     # ---- refunds (ex-GST) ----------------------------------------------------------------
@@ -88,7 +91,7 @@ def build_core(conn) -> dict[str, int]:
     cols = ["order_ref_n", "invoice_no", "line_no", "order_date", "customer_id", "master_sku_id", "qty", "mrp",
             "gross_value", "discount_amt", "discount_pct", "taxable_value", "tax_amt", "status", "wms_status",
             "is_cancelled", "is_rto", "recognized", "refund_ex_tax", "return_reason", "net_revenue", "cogs",
-            "gross_margin", "received_at", "dispatched_at", "dispatch_hours", "payment_mode"]
+            "gross_margin", "received_at", "dispatched_at", "dispatch_hours", "payment_mode", "channel", "channel_orders"]
     ol = ol[cols].rename(columns={"order_ref_n": "order_ref"})
     db.write(conn, ol, "fact_order_line")
 
@@ -119,6 +122,16 @@ def build_core(conn) -> dict[str, int]:
     mrp = ol.groupby("master_sku_id")["mrp"].median().rename("mrp").reset_index()
     dim = dim.merge(mrp, on="master_sku_id", how="left")
     db.write(conn, dim, "dim_product")
+    conn.commit()
+    # ---- marketing spend and fixed costs (optional sources, needed for the P&L) --------------------------------
+    if db.table_exists(conn, "raw_ad_spend"):
+        a = db.read(conn, "select date, platform, channel, spend from raw_ad_spend")
+        a["spend"] = pd.to_numeric(a["spend"], errors="coerce").fillna(0.0)
+        db.write(conn, a, "fact_ad_spend")
+    if db.table_exists(conn, "raw_opex"):
+        o = db.read(conn, "select month, head, amount from raw_opex")
+        o["amount"] = pd.to_numeric(o["amount"], errors="coerce").fillna(0.0)
+        db.write(conn, o, "fact_opex")
     conn.commit()
     return {"fact_order_line": len(ol), "fact_inventory_daily": len(s), "fact_web_daily": len(wd), "dim_product": len(dim)}
 

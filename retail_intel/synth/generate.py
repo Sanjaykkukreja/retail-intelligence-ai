@@ -67,6 +67,8 @@ RETURN_REASONS = {
     "Makeup": (["shade_mismatch", "damaged", "changed_mind", "wrong_item"], [.6, .1, .2, .1]),
     "Fragrance": (["damaged", "changed_mind", "wrong_item"], [.3, .5, .2]),
 }
+REPEAT_P = .32                  # realistic_customers: share of orders from returning customers
+REPEAT_RECENCY_DAYS = 40        # typical time back to the order a returning customer last placed
 DOW_FACTOR = [1.0, .95, .95, 1.0, 1.05, 1.15, 1.2]  # Mon..Sun
 HOUR_W = np.array([.5, .3, .2, .2, .3, .5, 1, 2, 3, 4, 5, 5, 5, 5, 5, 5, 5, 6, 7, 8, 8, 7, 4, 2], float)
 HOUR_W /= HOUR_W.sum()
@@ -217,6 +219,7 @@ def generate(out_dir: str | Path, truth_dir: str | Path, cfg: SynthConfig = Synt
 
     # ---- accumulators ----------------------------------------------------------
     cust_pool: list[str] = []
+    order_hist: list[str] = []          # one entry per order, newest last (realistic_customers)
     cust_n = 0
     order_no = 0
     billing_rows, refund_rows, wms_rows, web_purchase_rows, snap_rows = [], [], [], [], []
@@ -283,12 +286,19 @@ def generate(out_dir: str | Path, truth_dir: str | Path, cfg: SynthConfig = Synt
             if cancelled:
                 counts["cancelled_orders"] += 1
             # customer
-            if cust_pool and rng.random() < .30:
+            if cfg.realistic_customers and order_hist and rng.random() < REPEAT_P:
+                # recent and frequent buyers come back most: walk back from the latest order by an exponential gap
+                back = (int(rng.integers(0, len(order_hist))) if rng.random() < .25     # a loyal tail
+                        else min(len(order_hist) - 1, int(rng.exponential(REPEAT_RECENCY_DAYS * cfg.target_orders / 365))))
+                cust = order_hist[len(order_hist) - 1 - back]
+                order_hist.append(cust)
+            elif not cfg.realistic_customers and cust_pool and rng.random() < .30:
                 cust = cust_pool[int(rng.integers(0, len(cust_pool)))]
             else:
                 cust_n += 1
                 cust = f"C{cust_n:06d}"
                 cust_pool.append(cust)
+                order_hist.append(cust)
             # discounts
             line_disc = []
             for s, q in lines:
@@ -410,7 +420,7 @@ def generate(out_dir: str | Path, truth_dir: str | Path, cfg: SynthConfig = Synt
 
     # ---- website daily files ---------------------------------------------------
     rate_day = np.outer(w_by_idx, lam / lam.sum() * target_attempts * avg_lines)   # expected lines/day
-    views = rng.poisson(35 * rate_day)
+    views = rng.poisson(cfg.views_per_line * rate_day)
     ckout = rng.binomial(checkout_units, .93)
     atc = rng.binomial(np.round(checkout_units * 1.7).astype(int) + rng.poisson(.02 * views), .93)
     web_daily = []
@@ -507,6 +517,9 @@ def generate(out_dir: str | Path, truth_dir: str | Path, cfg: SynthConfig = Synt
     (truth_dir / "ground_truth.json").write_text(json.dumps(truth, indent=1))
     from .ops_extras import generate_extras          # CRM tickets and purchase orders, own seed: nothing above changes
     truth["extras"] = generate_extras(out_dir, truth_dir, END.isoformat())
+    if cfg.channels:                                     # marketplaces, ad spend, fixed costs (before the history,
+        from .channels import generate_channels          # so last year's summary covers every channel)
+        truth["channels"] = generate_channels(out_dir, truth_dir, START, END)
     from .commercial_extras import generate_commercial   # offers register and prior-year history, own seed
     truth["commercial"] = generate_commercial(out_dir, truth_dir)
     return truth

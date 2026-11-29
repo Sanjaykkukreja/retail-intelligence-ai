@@ -55,20 +55,36 @@ try:
 except Exception:  # no secrets configured (e.g. on a laptop) - fine
     pass
 
-# First start in the cloud there is no terminal, so the app builds its own demo data (about a minute).
-if not Path(DB_PATH).exists():
+from retail_intel.platform.catalog import is_demo as _is_demo
+from retail_intel.platform import demo_reset
+_EXTENDED = False                # new days of data: the agents look at them once after start-up
+_RESET_STATE = False             # the demo was rebuilt: old issues and history refer to old numbers, clear them
+# First start in the cloud there is no terminal, so the app builds its own demo data (about two minutes). The demo is
+# a brand of about Rs 25 Cr a year selling on its website, Amazon, Nykaa, Flipkart and quick commerce. Earlier
+# website-only demo files are rebuilt once in the new size.
+from retail_intel.config import SOURCE_DIR as _SRC, TRUTH_DIR as _TRUTH
+if _is_demo() and not os.environ.get("RI_DB_PATH") and (
+        not Path(DB_PATH).exists() or not demo_reset.is_current_scale(_SRC)):
+    with st.spinner("Building the demo business: a year of sales on the website, Amazon, Nykaa, Flipkart and quick "
+                    "commerce. This takes about two minutes, once..."):
+        _r = demo_reset.rebuild_data(_SRC, _TRUTH, DB_PATH)
+    if _r["status"] != "ok":
+        st.error("The data check stopped the build:\n\n" + _r["blockers"].to_string(index=False))
+        st.stop()
+    _EXTENDED = _RESET_STATE = True
+elif not Path(DB_PATH).exists():
     from retail_intel.config import SOURCE_DIR, TRUTH_DIR
     from retail_intel.pipeline import run_pipeline
     from retail_intel.synth.generate import generate
-    with st.spinner("First start: building the demo data. This takes about a minute..."):
-        generate(SOURCE_DIR, TRUTH_DIR)
+    with st.spinner("First start: building the data. This takes about a minute..."):
+        if not (Path(SOURCE_DIR) / "billing" / "billing_invoices.csv").exists():
+            generate(SOURCE_DIR, TRUTH_DIR)
         _r = run_pipeline()
     if _r["status"] != "ok":
         st.error("The data check stopped the build:\n\n" + _r["blockers"].to_string(index=False))
         st.stop()
 
 # Demo data from before 29 Nov has no CRM tickets or purchase orders: add them once (own seed, nothing else changes).
-from retail_intel.config import SOURCE_DIR as _SRC, TRUTH_DIR as _TRUTH
 if not (Path(_SRC) / "crm" / "crm_tickets.csv").exists() and (Path(_SRC) / "billing" / "billing_invoices.csv").exists():
     from retail_intel.pipeline import run_pipeline
     from retail_intel.config import SynthConfig
@@ -86,8 +102,6 @@ if not ((Path(_SRC) / "marketing" / "approved_offers.csv").exists()
         generate_commercial(_SRC, _TRUTH)
         run_pipeline()
 # ... and the demo stops on 23 Nov: add the days since (24-29 Nov) so issues can be seen changing over time.
-_EXTENDED = False
-from retail_intel.platform.catalog import is_demo as _is_demo
 if (Path(_SRC) / "wms" / "wms_stock_snapshots.csv").exists() and _is_demo() \
         and not os.environ.get("RI_DB_PATH"):          # never when pointed at a test copy
     from retail_intel.synth.extend_days import THROUGH, extend, last_day
@@ -192,11 +206,17 @@ PAGES = {
     "Ask an agent": st.Page(views.page_ask, title="Ask an agent", icon=":material/forum:", url_path="ask"),
     "Role dashboards": st.Page(views.page_roles, title="Role dashboards", icon=":material/groups:", url_path="roles"),
     "Decisions": st.Page(views.page_decisions, title="Issues", icon=":material/task_alt:", url_path="decisions"),
+    "Business": st.Page(views.page_business, title="Business", icon=":material/account_balance:", url_path="business"),
     "Trends and stock": st.Page(views.page_trends, title="Trends and stock", icon=":material/monitoring:", url_path="trends"),
     "Agents and data": st.Page(views.page_setup, title="Agents and data", icon=":material/tune:", url_path="setup"),
     "Usage and history": st.Page(views.page_usage, title="Usage and history", icon=":material/history:", url_path="usage"),
 }
-views.S.__dict__.update(conn=conn, today=as_of(conn), client=client, templates=templates, agents=agents, by_id=by_id,
+if _RESET_STATE:                                 # rebuilt demo: start from a clean slate (people and sign-ins stay)
+    try:
+        demo_reset.clear_state(conn, store)
+    except Exception as _e:
+        st.sidebar.caption(f"Old history not cleared ({type(_e).__name__}).")
+views.S.__dict__.update(conn=conn, store=store, today=as_of(conn), client=client, templates=templates, agents=agents, by_id=by_id,
                         persist=persist, briefing=lambda: _briefing(version), db_path=str(DB_PATH), pages=PAGES,
                         user=user, auth_mode=auth_mode, can=lambda perm: access.can(user, perm))
 
@@ -259,7 +279,7 @@ elif auth_mode == "accounts":
     st.sidebar.button("Sign out", on_click=sign_out, args=(conn, persist), key="signout")
 nav = st.navigation({
     "Overview": [PAGES["Control tower"], PAGES["Ask an agent"]],
-    "Work": [PAGES["Role dashboards"], PAGES["Decisions"], PAGES["Trends and stock"]],
+    "Work": [PAGES["Role dashboards"], PAGES["Decisions"], PAGES["Business"], PAGES["Trends and stock"]],
     "Admin": [PAGES["Agents and data"], PAGES["Usage and history"]],
 })
 nav.run()

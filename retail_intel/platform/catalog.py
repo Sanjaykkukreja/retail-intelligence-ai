@@ -124,6 +124,7 @@ class ClientConfig:
     directory: dict = field(default_factory=dict)             # people and vendors that actions may reach
     calendar: list = field(default_factory=list)              # festive and sale periods (for fair comparisons)
     schedule: dict = field(default_factory=dict)              # when the agents run on their own (editable in the app)
+    pnl: dict = field(default_factory=dict)                   # channel rate card for the P&L ([pnl.channels.amazon] ...)
 
     def events(self) -> list[tuple[str, str, str, str]]:
         return [(e["name"], str(e["start"]), str(e["end"]), e.get("kind", "festive")) for e in self.calendar]
@@ -207,6 +208,6 @@ def fill_args(args: dict, values: dict) -> dict | None:
 
 
 def date_values(as_of: str) -> dict:
-    """Placeholders dashboards can use: $today, $d7, $d28, $d90 (start dates of trailing windows)."""
+    """Placeholders dashboards can use: $today, $d7, $d28, $d90, $d365 (start dates of trailing windows)."""
     a = date.fromisoformat(as_of)
-    return dict(today=as_of, **{f"d{n}": (a - timedelta(days=n - 1)).isoformat() for n in (7, 28, 90)})
+    return dict(today=as_of, **{f"d{n}": (a - timedelta(days=n - 1)).isoformat() for n in (7, 28, 90, 365)})

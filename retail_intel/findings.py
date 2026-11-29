@@ -282,6 +282,36 @@ def returns_findings(conn, as_of, start):
     return out
 
 
+CHANNEL_LOSS_PCT = -2.0          # a channel is flagged when it clearly loses money (not a rounding-level dip)
+
+
+def channel_margin_findings(conn, as_of, monthly_rev):
+    """A sales channel that loses money after commission, shipping and its own ads (CM2 below -2%), last 28 days."""
+    if not db.table_exists(conn, "fact_ad_spend"):
+        return []
+    from .metrics import pnl
+    from .platform.catalog import load_client
+    start = shift(as_of, -27)
+    ce = pnl.channel_economics(conn, start, as_of, load_client())
+    out = []
+    for _, r in ce[ce["cm2_pct"] < CHANNEL_LOSS_PCT].iterrows():
+        loss = -r["cm2_pct"] / 100 * r["net_revenue"]
+        prev = pnl.channel_economics(conn, shift(as_of, -117), shift(as_of, -90), load_client())
+        before = prev.set_index("channel")["roas"].get(r["channel"]) if len(prev) else None
+        out.append(_f("channel_margin", str(r["channel"]).lower().replace(" ", "_"), start, _severity(loss, monthly_rev),
+                      f"{r['channel']} loses money after fees and ads: contribution {r['cm2_pct']:.1f}% of its sales, "
+                      f"last 28 days (ads return {r['roas']:.1f}x" + (f", was {before:.1f}x three months ago)" if before else ")"),
+                      loss, dict(channel=r["channel"], net_revenue=r["net_revenue"], cost_to_serve_pct=r["cost_to_serve_pct"],
+                                 cm1_pct=r["cm1_pct"], marketing=r["marketing"], roas=r["roas"], roas_before=before,
+                                 cm2_pct=r["cm2_pct"]),
+                      f"Did {r['channel']} ad spend go up on purpose, and what return was it meant to bring?",
+                      f"Cut {r['channel']} ads back to a return of at least the break-even level, or raise prices / "
+                      "bundle to lift the order value there; review the channel's fee rates.",
+                      "Loss = contribution after commission, shipping, packaging and the channel's own ads (CM2), last 28 days. "
+                      "Fee rates are typical assumptions until the contracts are entered.", current=True))
+    return out
+
+
 # ---------------------------------------------------------------------------- orchestration
 def run_all_findings(conn, as_of: str | None = None, history_start: str | None = None, leakage_days: int | None = None) -> list[dict]:
     as_of = as_of or _as_of(conn)
@@ -289,16 +319,22 @@ def run_all_findings(conn, as_of: str | None = None, history_start: str | None =
     c = context(conn)
     rev90 = sales.summary(conn, shift(as_of, -89), as_of)["net_revenue"]
     monthly = rev90 / 3
+    # website operations (stock, dispatch, checkout, order-to-cash) are sized against the website's own sales, so a
+    # brand that also sells on marketplaces does not see its warehouse problems shrink to "low"
+    site90 = conn.execute("""select coalesce(sum(net_revenue), 0) from fact_order_line where order_date between ? and ?
+                             and coalesce(channel, 'website') = 'website'""", (shift(as_of, -89), as_of)).fetchone()[0]
+    site = site90 / 3 if site90 else monthly
     findings = []
-    findings += stockout_findings(conn, as_of, first, monthly)
-    findings += dispatch_delay_findings(conn, as_of, first, monthly)
-    findings += conversion_drop_findings(conn, as_of, first, monthly)
+    findings += stockout_findings(conn, as_of, first, site)
+    findings += dispatch_delay_findings(conn, as_of, first, site)
+    findings += conversion_drop_findings(conn, as_of, first, site)
     findings += leakage_findings(conn, as_of, shift(as_of, -leakage_days) if leakage_days else first, as_of,
                                  c["gross_margin_target_pct"])
     findings += expiry_findings(conn, as_of)
     findings += stock_position_findings(conn, as_of)
-    findings += reconciliation_findings(conn, as_of, monthly)
+    findings += reconciliation_findings(conn, as_of, site)
     findings += returns_findings(conn, as_of, shift(as_of, -180))
+    findings += channel_margin_findings(conn, as_of, monthly)
     findings.sort(key=lambda f: (SEVERITY_RANK[f["severity"]], -(f["est_impact_inr"] or 0)))
     return findings
 

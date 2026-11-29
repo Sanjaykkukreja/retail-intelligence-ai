@@ -38,3 +38,11 @@ class SynthConfig:
     target_orders: int = 30000
     start: date = date(2025, 11, 24)
     end: date = date(2026, 11, 23)
+    channels: bool = False        # True: add Amazon, Nykaa, Flipkart, quick commerce, ad spend and fixed costs
+    realistic_customers: bool = False   # True: returning customers are mostly recent and frequent buyers
+    views_per_line: float = 35.0  # website product views per ordered line (GA4 item views)
+
+
+# The demo the app shows: a brand of about Rs 25 Cr a year across its website and four channels. The tests use the
+# smaller default (website only), which is quicker to build and is what the planted numbers in the tests refer to.
+DEMO_SCALE = SynthConfig(n_skus=400, target_orders=85000, channels=True, realistic_customers=True, views_per_line=60.0)
