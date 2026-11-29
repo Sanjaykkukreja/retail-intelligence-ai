@@ -133,6 +133,12 @@ class ClientConfig:
         return {**self.inventory_policy.get("default", {}), **self.inventory_policy.get(category, {})}
 
 
+def is_demo() -> bool:
+    """True when the app runs on the built-in demo client (no private client configuration in the secrets)."""
+    import os
+    return not (os.environ.get("CLIENT_CONFIG", "").strip() or os.environ.get("CLIENT_CONFIG_TOML", "").strip())
+
+
 def load_client(path: str | Path | None = None) -> ClientConfig:
     text = os.environ.get("CLIENT_CONFIG_TOML")
     if path is None and not text:

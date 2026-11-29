@@ -72,3 +72,16 @@ def test_ended_stockout_closes_itself_and_new_problems_arrive(story):
     assert any(k.startswith("stockout:") for k in new)                               # a new stockout is a new issue
     assert a.loc["dispatched_not_billed:all", "status"] == "actioned"
     assert issues.item_changes(story["conn"], "dispatched_not_billed:all")["cleared_since_action"] == 20
+
+
+def test_the_live_demo_qualifies_for_the_extra_days(monkeypatch):
+    """The start-up check that adds the days must be true for the demo (it once compared the id to 'demo', but the
+    demo client's id is 'glowbasket', so the days were never added) and false for a real client."""
+    from retail_intel.platform.catalog import is_demo, load_client
+    monkeypatch.delenv("CLIENT_CONFIG", raising=False)
+    monkeypatch.delenv("CLIENT_CONFIG_TOML", raising=False)
+    assert is_demo() and load_client().name == "GlowBasket (demo)"
+    monkeypatch.setenv("CLIENT_CONFIG_TOML", 'id = "real"')
+    assert not is_demo()
+    src = (__import__("pathlib").Path(__file__).resolve().parents[1] / "app/streamlit_app.py").read_text()
+    assert "_is_demo()" in src and '_lc().id == "demo"' not in src

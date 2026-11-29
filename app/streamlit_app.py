@@ -87,8 +87,8 @@ if not ((Path(_SRC) / "marketing" / "approved_offers.csv").exists()
         run_pipeline()
 # ... and the demo stops on 23 Nov: add the days since (24-29 Nov) so issues can be seen changing over time.
 _EXTENDED = False
-from retail_intel.platform.catalog import load_client as _lc
-if (Path(_SRC) / "wms" / "wms_stock_snapshots.csv").exists() and _lc().id == "demo" \
+from retail_intel.platform.catalog import is_demo as _is_demo
+if (Path(_SRC) / "wms" / "wms_stock_snapshots.csv").exists() and _is_demo() \
         and not os.environ.get("RI_DB_PATH"):          # never when pointed at a test copy
     from retail_intel.synth.extend_days import THROUGH, extend, last_day
     if last_day(_SRC) < THROUGH:
