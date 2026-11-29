@@ -147,3 +147,17 @@ def test_role_tiles_lead_somewhere(env):
     assert page == "Role dashboards" and state["dash_agent"] == "margin_control" and link == "Open"
     page, state, link = home.tile_target("mtd_margin_pct", agents, here="margin_control", label="Margin")
     assert page == "Ask an agent" and link == "Ask why" and "Margin" in state["ask_prefill"]
+
+
+def test_actions_taken_summary(env):
+    """The 'Actions taken' tab: what people did, on which issue, the expected effect and when to judge it."""
+    conn, client, agents = env
+    issues.send_to_person(conn, client, "paid_not_dispatched:all", "ramesh@glowbasket.in", "Ramesh", "Dispatch today.",
+                          "asha@brand.in", agents, reminder_on="2099-01-01", mailer=ae.Mailer())
+    issues.close(conn, "wl:aged_stock_markdowns", "done in Shopify", "asha@brand.in")
+    sm = issues.actions_taken(conn, agents, 7)
+    assert sm["issues"] == 2 and sm["closed"] == 1
+    row = sm["rows"].set_index("key").loc["paid_not_dispatched:all"]
+    assert row["actions"][0][2] == "Sent to a person" and row["actions"][0][1] == "asha@brand.in"
+    assert row["review_on"] and row["expected_text"]                   # expected effect booked at the action
+    assert sm["by_type"] == {"Sent to a person": 1, "Closed": 1}

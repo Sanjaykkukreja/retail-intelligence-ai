@@ -596,35 +596,41 @@ def page_roles():
 
 
 def decisions_review():
-    """What was approved in a period, the lift expected at the time, and whether the result can be judged yet."""
-    from retail_intel.platform import ledger
-    ledger.backfill(S.conn, S.client, S.agents)
-    days = st.segmented_control("Approved in the last", [7, 30, 90], default=7, format_func=lambda d: f"{d} days",
+    """What people did on issues in a period, the effect expected, and when the result can be judged."""
+    from retail_intel.platform import issues
+    days = st.segmented_control("In the last", [7, 30, 90], default=7, format_func=lambda d: f"{d} days",
                                 key="dr_days") or 7
-    sm = ledger.summary(S.conn, days)
+    sm = issues.actions_taken(S.conn, S.agents, days)
     c1, c2, c3 = st.columns(3)
-    c1.metric("Decisions approved", sm["approved"])
+    c1.metric("Issues acted on", sm["issues"], f"{sm['actions']} actions", delta_color="off")
     c2.metric("Expected effect", fmt_value(sm["expected_inr"], "inr"))
-    c3.metric("Results due next 7 days", sm["due_next_7_days"])
-    st.caption("Results take time: a PO lands weeks later, a markdown runs a month. Each decision is judged on its own "
-               "review date, against the KPI value on the day you approved it. All dates are data dates.")
+    c3.metric("Results due in 7 days", sm["due_soon"])
+    if sm["by_type"]:
+        st.caption(" · ".join(f"{k}: {v}" for k, v in sm["by_type"].items()))
+    st.caption("Results take time, so each issue is judged on its own date, against its numbers on the day it was "
+               "actioned. Older approvals from before 29 Nov are not listed here.")
     rows = sm["rows"]
     if rows.empty:
-        st.caption("Nothing approved in this period.")
+        st.caption("No actions in this period.")
         return
     for _, r in rows.iterrows():
-        tone = {"improved": ":green[Improved]", "worse": ":red[Worse]", "no change": ":gray[No change]"}.get(
-            r["status"], f":orange[{r['status'][:1].upper() + r['status'][1:]}]")
         with st.container(border=True):
-            st.markdown(f"**{r['title']}**  \n{tone} · {agent_name(r['agent'])} · approved {str(r['approved_at'])[:10]}")
-            exp = fmt_value(r["expected_inr"], "inr") if pd.notna(r["expected_inr"]) else "-"
-            st.caption(f"Expected: {r['expected_text'][:220]} ({exp})")
-            if r["kpi"]:
-                base = fmt_value(r["baseline"], "inr" if "value" in r["kpi"] or "sales" in r["kpi"] or "cost" in r["kpi"] else "count") \
-                    if pd.notna(r["baseline"]) else "-"
-                now = fmt_value(r["now"], "inr" if "value" in r["kpi"] or "sales" in r["kpi"] or "cost" in r["kpi"] else "count") \
-                    if r["now"] is not None and pd.notna(r["now"]) else "-"
-                st.caption(f"Watching: {r['kpi_label']} · {base} on {r['data_as_of']} → {now} now · judge on {r['review_on']}")
+            tags = ([":red-background[**Critical**]"] if r["critical"] else []) + [STATUS_BADGE.get(r["status"], "")]
+            st.markdown(" ".join(tags) + f" · {r['owner_name']}")
+            if st.button(r["title"], key=f"dr_{r['key']}", type="tertiary", icon=":material/chevron_right:"):
+                open_issue(r["key"])
+            for ts, actor, what, note in r["actions"][:4]:
+                st.caption(f"{_when(ts)} · {actor} · **{what}**" + (f": {str(note)[:90]}" if note else ""))
+            bits = []
+            if r["expected_text"]:
+                bits.append(f"Expected: {r['expected_text'][:160]}"
+                            + (f" ({fmt_value(r['expected_inr'], 'inr')})" if pd.notna(r["expected_inr"]) and r["expected_inr"] else ""))
+            if r["review_on"]:
+                bits.append(f"judge on {_when(r['review_on'])}: {r['result']}")
+            if pd.notna(r["latest_items"]) and r["latest_items"] is not None and pd.notna(r["actioned_items"]) and r["actioned_items"] is not None:
+                bits.append(f"{int(r['actioned_items'])} when actioned, {int(r['latest_items'])} now")
+            if bits:
+                st.caption(" · ".join(bits))
 
 
 STATUS_BADGE = {"open": ":orange[Open]", "actioned": ":blue[Actioned]", "closed": ":gray[Closed]"}
@@ -830,7 +836,7 @@ def page_decisions():
                 "a note. Actioned issues leave the role's list; reminders bring them back.")
     allis = issues.list_issues(S.conn, S.agents)
     n = issues.counts(S.conn, S.agents)
-    tab_iss, tab_review, tab_sent, tab_log = st.tabs([f"Issues ({n['open']} open)", "What we decided", "Sent", "Findings log"])
+    tab_iss, tab_review, tab_sent, tab_log = st.tabs([f"Issues ({n['open']} open)", "Actions taken", "Sent", "Findings log"])
     with tab_iss:
         if st.session_state.get("iss_view") not in ("Open", "Actioned", "Closed"):
             st.session_state["iss_view"] = "Open"

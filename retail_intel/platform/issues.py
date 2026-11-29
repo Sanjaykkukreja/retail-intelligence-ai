@@ -512,3 +512,46 @@ def refresh(conn, client, agents, data_date: str | None = None) -> dict:
                 out["reopened"] += 1
     conn.commit()
     return out
+
+
+ACTION_EVENTS = {"sent to a person": "Sent to a person", "sent the agent's prepared action": "Sent what the agent prepared",
+                 "reminder set": "Reminder set", "closed": "Closed", "asked the agent": "Asked the agent",
+                 "handed over": "Handed to another role", "reopened": "Reopened",
+                 "discarded the agent's prepared action": "Discarded a prepared action"}
+
+
+def actions_taken(conn, agents, days: int = 7) -> dict:
+    """What people did on issues in the last N days: per issue, the actions, who, when, the expected effect and when
+    the result can be judged (the decisions ledger books the expected effect when an issue is actioned)."""
+    from . import ledger
+    ensure(conn)
+    cut = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    ev = db.read(conn, "select * from issue_events where ts >= ? order by ts desc", (cut,))
+    ev = ev[ev["event"].isin(ACTION_EVENTS) & (ev["actor"] != "system")]
+    df = list_issues(conn, agents).set_index("key")
+    led = ledger.review(conn)
+    recs = db.read(conn, "select id, finding_id from recommendations")
+    acts = db.read(conn, "select id, issue_key from actions")
+    rows = []
+    for key, g in ev.groupby("key", sort=False):
+        refs = [f"rec:{int(i)}" for i in recs[recs["finding_id"].map(issue_key_of) == key]["id"]] + \
+               [f"action:{int(i)}" for i in acts[acts["issue_key"] == key]["id"]]
+        lr = led[led["key"].isin(refs)] if len(led) else led
+        head = df.loc[key] if key in df.index else None
+        rows.append(dict(key=key, title=head["title"] if head is not None else key,
+                         owner_name=head["owner_name"] if head is not None else "",
+                         status=head["status"] if head is not None else "", critical=bool(head["critical"]) if head is not None else False,
+                         actions=[(r["ts"], r["actor"], ACTION_EVENTS[r["event"]], r["note"]) for _, r in g.iterrows()],
+                         expected_inr=float(lr["expected_inr"].fillna(0).max()) if len(lr) else None,
+                         expected_text=lr.iloc[0]["expected_text"] if len(lr) else "",
+                         kpi_label=lr.iloc[0]["kpi_label"] if len(lr) else "", review_on=lr["review_on"].min() if len(lr) else None,
+                         result=lr.iloc[0]["status"] if len(lr) else "", latest_items=head["latest_items"] if head is not None else None,
+                         actioned_items=head["actioned_items"] if head is not None else None))
+    today = date.today().isoformat()
+    soon = (date.today() + timedelta(days=7)).isoformat()
+    out = pd.DataFrame(rows)
+    return dict(days=days, issues=len(out), actions=len(ev),
+                closed=int((ev["event"] == "closed").sum()),
+                expected_inr=float(out["expected_inr"].fillna(0).sum()) if len(out) else 0.0,
+                due_soon=int(sum(1 for r in rows if r["review_on"] and r["review_on"] <= soon)) if rows else 0,
+                by_type=ev["event"].map(ACTION_EVENTS).value_counts().to_dict(), rows=out)

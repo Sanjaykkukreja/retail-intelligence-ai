@@ -101,7 +101,7 @@ Two things trigger runs:
 Notes: GitHub may start scheduled runs 5 to 20 minutes late. On a public repo GitHub pauses scheduled runs after 60
 days without a commit; one click on the Actions tab turns them back on.
 
-## 3. What we decided (decisions review)
+## 3. Actions taken (what we did and what it should do)
 
 Results take time, so the app does not pretend to measure on day one. At approval it records the KPI the decision
 should move, its value that day, the expected effect in rupees, and a review date:
@@ -116,7 +116,7 @@ should move, its value that day, the expected effect in rupees, and a review dat
 | Reply to complaints | tickets past the reply promise | 3 days |
 | Stockout / expiry / leakage recommendations | the matching KPI | 14 / 30 / 7 days |
 
-**Decisions, What we decided**: pick the last 7, 30 or 90 days and see the number approved, the expected effect,
+**Issues, Actions taken**: pick the last 7, 30 or 90 days and see the issues acted on, each action (who, when), the expected effect,
 results due in the next 7 days, and for each decision: waiting for new data, too early (judge on a date), improved,
 no change (within 5%) or worse. **Today** shows the last 7 days in one line.
 
