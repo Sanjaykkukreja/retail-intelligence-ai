@@ -506,13 +506,19 @@ def page_roles():
         c[2].metric("Done", sc["done"])
         c[3].metric("Advice accepted", "-" if sc["acceptance_pct"] is None else f"{sc['acceptance_pct']:.0f}%")
         rec_list(d["recommendations"][d["recommendations"]["status"].isin(["proposed", "approved"])], f"rd_{t.id}_")
+        if "*" in t.finding_types:
+            st.caption("The Chief of staff answers for every role, so this shows all decisions; each one names the role that owns it.")
     with tab_data:
         for tb in d["tables"]:
             st.markdown(f"**{tb['title']}**")
             if tb["error"]:
                 st.error(tb["error"])
             else:
-                table(tb["rows"])
+                rows = tb["rows"]
+                if "title" in rows.columns:          # people read the title, not the internal id
+                    keep = [c for c in ["title", "est_impact_inr", "severity", "type", "agent", "status"] if c in rows.columns]
+                    rows = rows[keep + [c for c in rows.columns if c not in keep and c not in ("id", "finding_id", "calc")]]
+                table(rows)
     with tab_about:
         st.markdown("**Decisions it supports**\n" + "\n".join(f"- {x}" for x in t.decisions))
         st.markdown(f"**How we prove it worked:** {t.outcome}")
