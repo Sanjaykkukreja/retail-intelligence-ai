@@ -36,6 +36,7 @@ STATE_TABLES = {
     "cases": "replace",
     "case_events": "append",
     "offers_app": "append",
+    "ui_prefs": "replace",
 }
 
 SCHEMA = """create table if not exists ria_state (
@@ -165,7 +166,8 @@ def _ensure_local_tables(conn) -> None:
     """Tables with special local schemas (auto-numbered IDs) are created by their owners before rows come back."""
     from ..actions import ensure as ensure_recs
     from ..agent.memory import ensure as ensure_messages
-    from . import action_engine, cases
+    from . import action_engine, cases, home
+    home._ensure_prefs(conn)
     ensure_recs(conn)
     ensure_messages(conn)
     action_engine.ensure(conn)

@@ -10,6 +10,7 @@ Consulting-first AI analyst for beauty D2C brands, built entirely on Claude. Pil
 - Demo polish done: 7 pages in 3 groups, own logo and look. App pages: Control tower, Ask an agent, Role dashboards, Decisions, Trends and stock, Agents and data, Usage and history.
 - Actions and teamwork built (29 Nov): Customer care agent, reorder planner with draft PO files, vendor notes, department hand-offs; agents consult each other and hand over cases; every action waits for approval (Decisions -> Approvals).
 - Margin control closed loop and business review built (29 Nov): discounts checked against approved offers, month margin vs target, aged-stock markdowns by product type that become approved offers on approval; growth vs last year, like for like, fair month on month, category scorecard (`docs/10_margin_and_business_review.md`). 95 tests pass.
+- Home page redesigned (29 Nov): Today = your six tiles, the story, decisions to take, what is coming, where growth comes from, the team at work. 100 tests pass.
 - Next: an email account for real sends (optional), then the Zoho Books connector.
 - Not yet checked: the new screens in a real browser (they run against a stand-in in tests).
 
@@ -32,7 +33,7 @@ Older copies in the Drive folder (`retail-intelligence-ai.zip`, `03_agent_design
 
 ## How a build session starts
 1. Open the chat inside this project, with the SMB Automation folder connected in the Claude desktop app. Claude reads the code from the folder directly; no zip upload needed. Without the folder, attach the latest zip.
-2. Claude runs the tests (95 today) and confirms the state before changing anything.
+2. Claude runs the tests (100 today) and confirms the state before changing anything.
 3. One goal per session; close with all tests passing and one CHANGELOG row.
 
 ## Locked rules (full list in the guide)

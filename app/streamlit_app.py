@@ -141,7 +141,7 @@ if st.session_state.get("ask_agent") not in by_id:
     st.session_state.ask_agent = client.default_agent if client.default_agent in by_id else agents[0].id
 
 PAGES = {
-    "Control tower": st.Page(views.page_control_tower, title="Control tower", icon=":material/space_dashboard:",
+    "Control tower": st.Page(views.page_control_tower, title="Today", icon=":material/space_dashboard:",
                              url_path="control-tower", default=True),
     "Ask an agent": st.Page(views.page_ask, title="Ask an agent", icon=":material/forum:", url_path="ask"),
     "Role dashboards": st.Page(views.page_roles, title="Role dashboards", icon=":material/groups:", url_path="roles"),

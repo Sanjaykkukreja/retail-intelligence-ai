@@ -151,57 +151,240 @@ def table(df: pd.DataFrame, **kw):
 
 
 # ------------------------------------------------------------------------------------------------ Overview
+HOME_CSS = """<style>
+.ri-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px;margin:4px 0 8px}
+.ri-tile{background:#FFFFFF;border:1px solid #E6E4DE;border-radius:14px;padding:14px 16px;display:flex;flex-direction:column;gap:4px}
+.ri-tile .l{font-size:.78rem;color:#6B6A65;line-height:1.3}
+.ri-tile .v{font-size:1.45rem;font-weight:600;color:#1A1A18}
+.ri-tile .n{font-size:.76rem;color:#6B6A65}
+.ri-tile .n.good{color:#1F7A4D;font-weight:600}.ri-tile .n.bad{color:#B42318;font-weight:600}
+.ri-story{font-size:1.3rem;line-height:1.5;font-weight:500;color:#1A1A18;margin:2px 0 6px}
+.ri-story .good{color:#1F7A4D;font-weight:700}.ri-story .bad{color:#B42318;font-weight:700}
+.ri-story .accent{color:#C2410C;font-weight:700}
+.ri-label{font-size:.75rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:#6B6A65;margin-top:6px}
+.ri-bar{position:relative;height:10px;border-radius:999px;background:#EFEDE8;margin:10px 0 6px}
+.ri-bar .f{position:absolute;left:0;top:0;height:10px;border-radius:999px;background:#1A1A18}
+.ri-bar .t{position:absolute;top:-5px;width:2px;height:20px;background:#C2410C}
+.ri-map{position:relative;width:100%;max-width:560px;height:260px;margin:4px 0}
+.ri-map .ax{position:absolute;background:#D6D1C8}
+.ri-map .q{position:absolute;font-size:.7rem;color:#6B6A65}
+.ri-map .b{position:absolute;border-radius:50%;transform:translate(-50%,-50%);opacity:.85}
+.ri-map .bl{position:absolute;z-index:2;font-size:.75rem;font-weight:600;white-space:nowrap;transform:translate(0,-50%);text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 3px #fff}
+</style>"""
+
+
+@st.cache_data(show_spinner="Reading the business...", max_entries=4)
+def _review(today: str, data_key: str):
+    """Year-on-year review and category scorecard: heavy, so worked out once per data day."""
+    from retail_intel.metrics import business_review as br
+    try:
+        return br.business_review(S.conn, S.client)
+    except Exception:
+        return {}
+
+
+def _tiles_html(ts):
+    from style import esc
+    cells = "".join(f'<div class="ri-tile"><span class="l">{esc(t["label"])}</span><span class="v">{esc(t["text"])}</span>'
+                    f'<span class="n {t["tone"]}">{esc(t["note"])}</span></div>' for t in ts)
+    return f'<div class="ri-tiles">{cells}</div>'
+
+
+def _story_html(segments):
+    from style import esc
+    return '<p class="ri-story">' + "".join(f'<span class="{tone}">{esc(t)}</span>' if tone else esc(t)
+                                           for t, tone in segments) + "</p>"
+
+
+def _growth_map_html(g: pd.DataFrame) -> str:
+    """Categories on growth (x, like for like) vs margin against target (y); bubble area = sales."""
+    from style import esc
+    if g.empty or g["like_for_like_pct"].isna().all():
+        return ""
+    g = g.dropna(subset=["like_for_like_pct", "margin_vs_target_pp"])
+    x0, x1 = min(-10.0, g["like_for_like_pct"].min() - 5), max(10.0, g["like_for_like_pct"].max() + 5)
+    y0, y1 = min(-5.0, g["margin_vs_target_pp"].min() - 2), max(5.0, g["margin_vs_target_pp"].max() + 2)
+    X = lambda v: 4 + 84 * (v - x0) / (x1 - x0)                 # percent of width, room for labels on the right
+    Y = lambda v: 8 + 84 * (y1 - v) / (y1 - y0)                 # percent of height
+    top = g["sales_28d"].max() or 1
+    out = [f'<div class="ri-map" role="img" aria-label="Categories by growth and margin">',
+           f'<div class="ax" style="left:{X(0):.1f}%;top:0;width:1px;height:100%"></div>',
+           f'<div class="ax" style="left:0;top:{Y(0):.1f}%;width:100%;height:1px"></div>',
+           '<span class="q" style="left:2px;top:2px">Shrinking</span>',
+           '<span class="q" style="right:2px;top:2px;color:#1F7A4D;font-weight:600">Growing, healthy</span>',
+           '<span class="q" style="left:2px;bottom:2px;color:#B42318;font-weight:600">Shrinking, margin thin</span>',
+           '<span class="q" style="right:2px;bottom:2px;color:#9A3412;font-weight:600">Growing, margin thin</span>',
+           f'<span class="q" style="left:2px;top:calc({Y(0):.1f}% - 16px)">margin target</span>']
+    for _, r in g.iterrows():
+        d = 14 + 34 * (float(r["sales_28d"]) / top) ** 0.5
+        col = {"growing": "#1A1A18", "declining": "#B42318"}.get(r["verdict"], "#8A8983")
+        if r["margin_vs_target_pp"] < -5 and r["verdict"] == "growing":
+            col = "#C2410C"
+        x, y = X(r["like_for_like_pct"]), Y(r["margin_vs_target_pp"])
+        out.append(f'<div class="b" style="left:{x:.1f}%;top:{y:.1f}%;width:{d:.0f}px;height:{d:.0f}px;background:{col}"></div>')
+        lx = f"left:calc({x:.1f}% + {d / 2 + 4:.0f}px)" if x < 70 else f"right:calc({100 - x:.1f}% + {d / 2 + 4:.0f}px)"
+        out.append(f'<span class="bl" style="{lx};top:{y:.1f}%;color:{col}">{esc(r["category"])} '
+                   f'{r["like_for_like_pct"]:+.0f}%</span>')
+    return "".join(out) + "</div>"
+
+
+def _decide_item(item, ok: bool):
+    if item["kind"] == "rec":
+        decide(S.conn, item["id"], ok, "from Today")
+    elif ok:
+        ae.approve(S.conn, item["id"], "owner", "from Today")
+    else:
+        ae.reject(S.conn, item["id"], "owner", "from Today")
+    S.persist()
+    st.rerun()
+
+
+def _edit_tiles():
+    from retail_intel.platform import home
+    choices = home.tile_choices()
+    with st.popover("Edit tiles", icon=":material/tune:"):
+        st.caption(f"Pick up to {home.MAX_TILES} numbers for the top of this page. A removed tile only leaves this page: "
+                   "the agents still raise the problem under Needs you.")
+        picked = st.multiselect("Your tiles", list(choices), default=home.get_tiles(S.conn), format_func=choices.get,
+                                max_selections=home.MAX_TILES, key="tiles_pick", label_visibility="collapsed")
+        c1, c2 = st.columns(2)
+        if c1.button("Save", type="primary", key="tiles_save"):
+            home.set_tiles(S.conn, picked); S.persist(); st.rerun()
+        if c2.button("Reset to default", key="tiles_reset"):
+            home.set_tiles(S.conn, None); S.persist(); st.session_state.pop("tiles_pick", None); st.rerun()
+
+
 def page_control_tower():
-    page_header("Control tower", f"Data through {S.today}. The whole business on one page: the headline numbers, "
-                "each agent's north-star number, and the decisions waiting for you.", eyebrow=S.client.name)
-    ct = control_tower(S.conn, S.agents)
-    tab_overview, tab_brief = st.tabs(["Overview", "Today's briefing"])
-    with tab_overview:
-        cols = st.columns(len(ct["kpis"]))
-        for c, k in zip(cols, ct["kpis"]):
-            kpi(c, k)
-        st.subheader("Agents")
-        for i in range(0, len(S.agents), 2):
-            row = st.columns(2, gap="medium")
-            for col, (_, a) in zip(row, ct["agents"].iloc[i:i + 2].iterrows()):
-                with col.container(border=True):
-                    card_title(a["agent"], a["role"])
-                    acc = "no decisions yet" if pd.isna(a["acceptance_pct"]) else f"{a['acceptance_pct']:.0f}% advice accepted"
-                    waiting = int(a["decisions_waiting"])
-                    pills((a["autonomy"], ""), (f"{waiting} waiting" + (" (all agents)" if a["oversees_all"] else ""),
-                                                "warn" if waiting else "ok"), (acc, ""))
-                    c1, c2 = st.columns(2)
-                    c1.metric(a["north_star"], a["north_star_value"])
-                    c2.metric(a["second_label"], a["second_value"])
-                    b1, b2, _ = st.columns([1.4, 1, 3])
-                    if b1.button("Dashboard", key=f"ct_d_{a['agent_id']}"):
-                        go("Role dashboards", dash_agent=a["agent_id"])
-                    if b2.button("Ask", key=f"ct_a_{a['agent_id']}", type="primary"):
-                        go("Ask an agent", ask_agent=a["agent_id"])
-        st.subheader("Team activity")
+    from retail_intel.platform import home
+    from style import esc
+    st.markdown(HOME_CSS, unsafe_allow_html=True)
+    page_header("Today", f"Data through {S.today}.", eyebrow=S.client.name)
+
+    # 1. the owner's numbers
+    head_l, head_r = st.columns([3, 1.2])
+    head_l.markdown('<div class="ri-label">Your numbers</div>', unsafe_allow_html=True)
+    with head_r:
+        _edit_tiles()
+    st.markdown(_tiles_html(home.tiles(S.conn, S.agents)), unsafe_allow_html=True)
+
+    # 2. the story
+    rev = _review(S.today, str(db.read(S.conn, "select count(*) n from fact_offers").iloc[0, 0])
+                  if db.table_exists(S.conn, "fact_offers") else "0")
+    stry = home.story(S.conn, S.client, S.agents, rev)
+    st.markdown('<div class="ri-label">The story today · Chief of staff</div>', unsafe_allow_html=True)
+    st.markdown(_story_html(stry["segments"]), unsafe_allow_html=True)
+    fcols = st.columns(len(stry["follow_ups"]) or 1)
+    for col, (q, agent) in zip(fcols, stry["follow_ups"]):
+        if col.button(q, key=f"fu_{q}", width="stretch"):
+            go("Ask an agent", ask_agent=agent if agent in S.by_id else S.client.default_agent, ask_prefill=q)
+
+    # 3. what needs a decision
+    items = home.needs_you(S.conn, S.agents, n=0)
+    st.subheader("Needs you")
+    total = sum(i["impact"] or 0 for i in items)
+    st.caption(f"{len(items)} waiting · about {home.fmt_inr(total)} at stake" if items else "Nothing waiting. You are up to date.")
+    for i, it in enumerate(items[:4]):
         with st.container(border=True):
-            waiting = ae.list_actions(S.conn, "proposed")
-            c1, c2 = st.columns([3, 1.3])
-            c1.markdown(f"**{len(waiting)} actions waiting for your approval** · "
-                        f"{len(cases.list_cases(S.conn, status='open'))} open hand-overs between agents")
-            if c2.button("Run agent routines", icon=":material/play_arrow:", key="ct_run"):
-                new = run_routines()
-                st.success(f"{len(new)} new hand-overs and actions." if len(new) else "Nothing new: the team is up to date.")
-            team_feed()
-            if len(waiting) and st.button("Review approvals", type="primary", key="ct_appr"):
+            a, b = st.columns([3, 1])
+            a.markdown(f'<div class="ri-label" style="margin:0">{esc(it["agent"])}</div>'
+                       f'<div style="font-weight:600;font-size:1.02rem;line-height:1.35">{esc(it["title"])}</div>',
+                       unsafe_allow_html=True)
+            if it["impact"]:
+                b.markdown(f'<div style="text-align:right;font-weight:700">{home.fmt_inr(it["impact"])}</div>',
+                           unsafe_allow_html=True)
+            st.caption(it["detail"])
+            c1, c2, c3 = st.columns(3)
+            if c1.button("Approve" if it["kind"] == "rec" else "Approve and send", key=f"ny_ok_{it['kind']}{it['id']}",
+                         type="primary", width="stretch"):
+                _decide_item(it, True)
+            if c2.button("Reject", key=f"ny_no_{it['kind']}{it['id']}", width="stretch"):
+                _decide_item(it, False)
+            if c3.button("Details", key=f"ny_d_{it['kind']}{it['id']}", width="stretch"):
                 go("Decisions")
-        st.subheader("Decisions waiting, biggest first")
-        w = ct["waiting"].assign(agent=lambda d: d["agent"].map(agent_name))
-        if w.empty:
-            st.caption("Nothing waiting.")
+    if len(items) > 4 and st.button(f"See all {len(items)} decisions", key="ny_all"):
+        go("Decisions")
+
+    # 4. looking ahead
+    ah = home.ahead(S.conn, S.client, rev)
+    st.subheader("Looking ahead")
+    mm = ah["month_margin"] or {}
+    if mm.get("projected_month_margin_pct") is not None:
+        with st.container(border=True):
+            proj, tgt = mm["projected_month_margin_pct"], mm["margin_target_pct"]
+            scale = max(proj, tgt) * 1.15
+            colr = "#1F7A4D" if mm["on_track"] else "#B42318"
+            st.markdown(f'<div style="display:flex;justify-content:space-between;align-items:baseline">'
+                        f'<b>{esc(mm["month"])} margin, projected</b><span style="font-size:1.3rem;font-weight:700;color:{colr}">'
+                        f'{proj:.1f}%</span></div><div class="ri-bar"><div class="f" style="width:{100 * proj / scale:.0f}%">'
+                        f'</div><div class="t" style="left:{100 * tgt / scale:.0f}%"></div></div>'
+                        f'<div style="display:flex;justify-content:space-between;font-size:.78rem;color:#6B6A65">'
+                        f'<span>{mm["mtd_margin_pct"]:.1f}% so far · {mm["days_left"]} days left</span><span>Target {tgt:.0f}%</span></div>',
+                        unsafe_allow_html=True)
+            if not mm["on_track"]:
+                st.caption(mm["levers"][0])
+    c1, c2 = st.columns(2)
+    with c1.container(border=True):
+        st.markdown("**Runs out before new stock could land**")
+        r = ah["runs_out"]
+        if len(r):
+            for _, x in r.iterrows():
+                st.markdown(f"{esc(x['name'])}  \n<span style='color:#6B6A65;font-size:.82rem'>runs out {x['runs_out_on']}"
+                            f" · stock lands {x['arrives_if_ordered_today']} if ordered today</span>", unsafe_allow_html=True)
         else:
-            table(w[["id", "agent", "severity", "title", "est_impact_inr"]].rename(
-                columns={"est_impact_inr": "impact (Rs)", "id": "#"}))
-            if st.button("Review and decide"):
-                go("Decisions")
-        st.caption(f"AI spend so far: ${ct['ai_cost_usd']:.2f}. Dashboards and the daily refresh cost nothing; only questions to an agent call the AI.")
-    with tab_brief:
+            st.caption("Nothing at risk.")
+    with c2.container(border=True):
+        st.markdown("**Late vendors and aged stock**")
+        lp = ah["late_pos"]
+        if len(lp):
+            oos = lp[lp["out_of_stock_now"].astype(bool)]
+            st.markdown(f"{len(lp)} purchase orders late, up to {int(lp['days_late'].max())} days"
+                        + (f"; **{esc(oos.iloc[0]['name'])}** is out of stock until {esc(oos.iloc[0]['vendor_name'])} delivers."
+                           if len(oos) else "."))
+        if ah["aged_skus"]:
+            st.markdown(f"{home.fmt_inr(ah['aged_value'])} of aged stock at cost on {ah['aged_skus']} SKUs, "
+                        f"mostly {esc(ah['aged_top_category'])}. Markdowns are prepared for your approval.")
+
+    # 5. where growth comes from
+    g = home.growth_map(rev)
+    if len(g):
+        st.subheader("Where growth comes from")
+        st.caption("Last 28 days vs the same days last year, normal days only. Up = margin above target. Bubble = sales.")
+        with st.container(border=True):
+            st.markdown(_growth_map_html(g), unsafe_allow_html=True)
+            pick = st.selectbox("Category health", list(g["category"]), key="gm_cat")
+            row = g[g["category"] == pick].iloc[0]
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Like-for-like growth", f"{row['like_for_like_pct']:+.1f}%")
+            m2.metric("Margin", f"{row['margin_pct']:.1f}%", f"{row['margin_vs_target_pp']:+.1f} pts vs target")
+            m3.metric("Days of cover", f"{row['days_of_cover']:.0f}" if pd.notna(row["days_of_cover"]) else "-")
+            st.caption(f"Challenges: {row['challenges']}")
+
+    # 6. the team at work
+    st.subheader("The team at work")
+    with st.container(border=True):
+        c1, c2 = st.columns([3, 1.3])
+        c1.caption(f"{len(cases.list_cases(S.conn, status='open'))} open hand-overs between agents")
+        if c2.button("Run agent routines", icon=":material/play_arrow:", key="ct_run"):
+            new = run_routines()
+            st.success(f"{len(new)} new hand-overs and actions." if len(new) else "Nothing new: the team is up to date.")
+        team_feed(5)
+
+    # 7. the agents and the written briefing, out of the way
+    ct = control_tower(S.conn, S.agents)
+    with st.expander("The agents"):
+        for _, a in ct["agents"].iterrows():
+            c1, c2, c3 = st.columns([3, 1, 1])
+            c1.markdown(f"**{esc(a['agent'])}** · {esc(a['role'])}  \n<span style='color:#6B6A65;font-size:.82rem'>"
+                        f"{esc(a['north_star'])}: {esc(a['north_star_value'])} · {int(a['decisions_waiting'])} waiting</span>",
+                        unsafe_allow_html=True)
+            if c2.button("Dashboard", key=f"ct_d_{a['agent_id']}"):
+                go("Role dashboards", dash_agent=a["agent_id"])
+            if c3.button("Ask", key=f"ct_a_{a['agent_id']}", type="primary"):
+                go("Ask an agent", ask_agent=a["agent_id"])
+    with st.expander("Written briefing"):
         st.markdown(S.briefing()["markdown"])
+    st.caption(f"AI spend so far: ${ct['ai_cost_usd']:.2f}. This page costs nothing: it is built from the checks, "
+               "not written by the AI. Only questions to an agent call the AI.")
 
 
 def page_ask():
@@ -227,7 +410,7 @@ def page_ask():
             with st.chat_message(role, avatar=":material/person:" if role == "user" else ":material/insights:"):
                 st.markdown(text)
         typed = st.chat_input(f"Ask the {t.name}...")
-        q = typed or q
+        q = typed or q or st.session_state.pop("ask_prefill", None)
         if q:
             st.session_state.chat.append(("user", q))
             with st.chat_message("user", avatar=":material/person:"):
