@@ -37,9 +37,10 @@ S = SimpleNamespace()        # conn, today, client, templates, agents, by_id, pe
 
 # ------------------------------------------------------------------------------------------------ shared pieces
 def go(page: str, **state):
-    """Jump to another page, optionally choosing an agent there."""
-    for k, v in state.items():
-        st.session_state[k] = v
+    """Jump to another page, optionally choosing an agent or filter there. The choices are applied at the start of
+    the next run (streamlit_app.py), before any widget is drawn: setting a widget's value after it is on screen
+    (e.g. the agent picker on a role page) is not allowed by Streamlit."""
+    st.session_state["_goto_state"] = {**st.session_state.get("_goto_state", {}), **state}
     st.switch_page(S.pages[page])
 
 

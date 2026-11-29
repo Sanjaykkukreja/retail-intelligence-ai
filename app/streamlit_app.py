@@ -27,6 +27,9 @@ sys._ri_code_mtime = _code_mtime
 
 import streamlit as st
 
+for _k, _v in st.session_state.pop("_goto_state", {}).items():   # choices carried over from a jump (views.go)
+    st.session_state[_k] = _v
+
 from retail_intel import db
 from retail_intel.briefing import build_briefing
 from retail_intel.config import DB_PATH

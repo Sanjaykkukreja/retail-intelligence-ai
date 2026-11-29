@@ -2,11 +2,17 @@
 without a browser. It checks that the page code runs; it does not check how the page looks."""
 import sys
 LOG = []
+RENDERED = set()          # widget keys drawn in this run: like real Streamlit, their value cannot be set afterwards
+class StreamlitWidgetAlreadyInstantiatedError(Exception): pass
 class _SS(dict):
     def __getattr__(self, k):
         try: return self[k]
         except KeyError: raise AttributeError(k)
     def __setattr__(self, k, v): self[k] = v
+    def __setitem__(self, k, v):
+        if k in RENDERED:
+            raise StreamlitWidgetAlreadyInstantiatedError(f"st.session_state.{k} cannot be modified after the widget with key {k} is instantiated.")
+        dict.__setitem__(self, k, v)
 session_state = _SS()
 class _Stop(Exception): pass
 PAGES_SEEN = []
@@ -49,6 +55,8 @@ class Stub:
             if k == "columns":
                 n = a[0] if isinstance(a[0], int) else len(a[0])
                 return [Stub() for _ in range(n)]
+            if kw.get("key") and k in ("selectbox", "radio", "segmented_control", "checkbox", "text_input", "multiselect", "toggle", "number_input"):
+                RENDERED.add(kw["key"]) if k not in ("selectbox", "radio") else None
             if k in ("button",): return kw.get("key") in session_state.get("_press", ()) or (a and a[0] in session_state.get("_press", ()))
             if k in ("text_input",): return ""
             if k == "chat_input": return None
@@ -56,9 +64,10 @@ class Stub:
             if k in ("selectbox", "radio"):
                 opts = list(a[1]) if len(a) > 1 else list(kw.get("options", []))
                 key = kw.get("key")
+                if key: RENDERED.add(key)
                 if key and key in session_state: return session_state[key]
                 v = opts[kw.get("index", 0)]
-                if key: session_state[key] = v
+                if key: dict.__setitem__(session_state, key, v)
                 return v
             if k == "metric":
                 LOG.append(("METRIC", (a[0], a[1] if len(a) > 1 else None)))
