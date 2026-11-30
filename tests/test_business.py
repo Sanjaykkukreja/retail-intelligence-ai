@@ -358,3 +358,27 @@ def test_trust_screens_run(ext, tmp_path):
     assert "profit**]" in today["md"] and any(b.startswith(("Get the", "Restock", "Cut ", "Place the", "Invoice"))
                                               for b in today["buttons"])                     # ranked decisions
     assert "KPIs:" in out[2]["md"] and "definitions agreed" in out[2]["md"]
+
+
+def test_stockout_advice_checks_what_is_already_on_order(world, ext):
+    """Before telling anyone to 'order', the agents look at the open purchase orders: on time -> ask for it sooner,
+    late -> chase the vendor, too small -> add to it, none -> order today (or a production run for an own plant)."""
+    from retail_intel.metrics.replenishment import supply_status
+    from retail_intel.platform import decide
+    fw = supply_status(world["conn"], "8901000104729", 30.0, "2026-11-23")          # the planted late face wash PO
+    assert fw["has_po"] and fw["po_no"] == "PO-2611-001" and fw["days_late"] == 5 and fw["vendor"]
+    assert fw["covers_days"] == round(fw["open_qty"] / 30.0, 1)
+    assert not supply_status(world["conn"], "no-such-sku", 5.0, "2026-11-23")["has_po"]
+    d = decide.this_week(ext["conn"], ext["agents"], 0)
+    for _, r in d[d["type"] == "stockout"].iterrows():
+        sku = r["key"].split(":", 1)[1]
+        s = supply_status(ext["conn"], sku, 1.0)
+        if s["has_po"]:
+            assert s["po_no"] in r["decision"] and s["vendor"] in r["how"] and s["promised"] in r["how"]
+            assert ("Chase" in r["decision"]) == (s["days_late"] > 0)
+        else:
+            assert "nothing is on order" in r["decision"]
+    ev = {f["id"].split(":")[1]: f for f in __import__("retail_intel.findings", fromlist=["x"]).run_all_findings(world["conn"])
+          if f["type"] == "stockout" and f["evidence"].get("ongoing")}
+    if "8901000104729" in ev:
+        assert "PO-2611-001" in ev["8901000104729"]["question"] and "Chase" in ev["8901000104729"]["action"]

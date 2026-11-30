@@ -169,6 +169,24 @@ def generate_channels(out_dir: str | Path, truth_dir: str | Path, start: date, e
             for i, m in enumerate(months) for h, a in OPEX_MONTHLY.items()]
     (src / "finance").mkdir(exist_ok=True)
     pd.DataFrame(opex).to_csv(src / "finance/opex_monthly.csv", index=False)
+    # open purchase orders were sized on website sales alone; the warehouse also restocks the marketplaces, so scale
+    # each open PO to the product's sales on every channel (about six weeks of demand, as before)
+    pp = src / "purchasing/purchase_orders.csv"
+    if pp.exists() and bill:
+        pos = pd.read_csv(pp, dtype=str, keep_default_na=False)
+        bd0 = pd.DataFrame(bill)
+        recent = (end - timedelta(days=27)).isoformat()
+        site = b[(b["status"] == "paid") & (b["invoice_ts"].str[:10] >= recent)]
+        site_u = site.assign(q=site["qty"].astype(float)).groupby("barcode")["q"].sum()
+        ch_u = bd0[bd0["invoice_ts"].str[:10] >= recent].groupby("barcode")["qty"].sum()
+        bc_of = dict(zip(prods["wms_sku"], prods["barcode"]))
+        def scaled(r):
+            bc = bc_of.get(r["wms_sku"])
+            w = float(site_u.get(bc, 0))
+            f = (w + float(ch_u.get(bc, 0))) / w if w else 1.0
+            return str(int(max(48, round(float(r["qty"]) * f / 12) * 12))) if r["status"] == "open" else r["qty"]
+        pos["qty"] = pos.apply(scaled, axis=1)
+        pos.to_csv(pp, index=False)
     bd = pd.DataFrame(bill)
     out = dict(channels={c: round(float(bd.loc[bd["channel"] == c, "taxable_value"].sum()), 2) for c in CHANNELS},
                channel_lines=len(bd), ad_spend=round(float(ads["spend"].sum()), 2),

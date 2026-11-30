@@ -67,13 +67,26 @@ def stockout_findings(conn, as_of, first, monthly_rev, min_days=2, min_lost_unit
         title = f"{r['name']} out of stock {r['days']} days ({r['start']} to {r['end']})" + (" - still out" if r["ongoing"] else "")
         demand = (f"Customers kept looking: product views {r['web_views_per_day_before']:.0f} -> "
                   f"{r['web_views_per_day_during']:.0f} a day, so demand was real." if kept else "")
+        # what is already on its way: the agents check the open orders before asking anyone
+        from .metrics.replenishment import supply_status
+        sup = supply_status(conn, r["master_sku_id"], float(r["pre_event_units_per_day"] or 0), as_of) if r["ongoing"] else {}
+        if sup.get("has_po"):
+            late = f"{sup['days_late']} days late" if sup["days_late"] else f"on time, due {sup['promised']}"
+            question = (f"{sup['po_no']} from {sup['vendor']} is {late} and brings {sup['open_qty']:.0f} units "
+                        f"({sup['covers_days']:.0f} days of sales). Can they ship part of it sooner?")
+            action = (f"{'Chase' if sup['days_late'] else 'Ask'} {sup['vendor']} for a part shipment of {sup['po_no']}"
+                      + (", and add to it: it covers under a month of sales" if (sup["covers_days"] or 0) < 30 else "")
+                      + "; switch the product page to 'notify me' and pause ads on this SKU until stock lands.")
+        elif r["ongoing"]:
+            question = f"Nothing is on order for {r['name']}. Missed at the last review, or is it being discontinued?"
+            action = "Place a purchase order today; switch the product page to 'notify me' and pause ads on it until stock lands."
+        else:
+            question = (f"Why was {r['name']} out of stock from {r['start']}? A late purchase order, a quality hold, "
+                        "or planned?")
+            action = "Raise this SKU's reorder point or order earlier; the PO should be placed (lead time + 7 days) before cover runs out."
         out.append(_f(
             "stockout", r["master_sku_id"], r["start"], _severity(r["est_lost_revenue"], monthly_rev), title,
-            r["est_lost_revenue"], dict(r.to_dict(), demand_note=demand),
-            f"Why was {r['name']} out of stock from {r['start']}? A delayed purchase order, a quality hold, or planned? "
-            f"If a PO is delayed, what is the new arrival date?",
-            ("Expedite the open purchase order, switch the product page to 'notify me' and pause ads on this SKU until stock lands."
-             if r["ongoing"] else "Raise this SKU's reorder point or order earlier; the PO should be placed (lead time + 7 days) before cover runs out."),
+            r["est_lost_revenue"], dict(r.to_dict(), demand_note=demand, supply=sup), question, action,
             f"Estimated lost units = in-stock average of {r['pre_event_units_per_day']}/day in the 28 days before x {r['days']} days; "
             f"revenue = units x average net price (ex-GST).",
             end=r["end"], ongoing=r["ongoing"], current=r["ongoing"] or r["end"] >= shift(as_of, -current_days)))

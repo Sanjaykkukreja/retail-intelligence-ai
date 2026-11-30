@@ -79,17 +79,7 @@ def effect(conn, issue: dict, gm: float, exclude: set | None = None) -> dict:
         upd = float(ev.get("pre_event_units_per_day") or 0)
         price = (float(ev["est_lost_revenue"]) / float(ev["est_lost_units"])) if ev.get("est_lost_units") else 0
         if upd and price:
-            lost_day = upd * price
-            cat = conn.execute("select category from dim_product where master_sku_id = ?",
-                               (ev.get("master_sku_id"),)).fetchone() if db.table_exists(conn, "dim_product") else None
-            lead = int(_policy()(cat[0] if cat else "")["lead_time_days"]) if cat else RESTOCK_DAYS_SAVED
-            days = min(lead, RESTOCK_DAYS_SAVED)
-            cost = upd * HORIZON * price * (1 - gm)
-            return dict(decision=f"Restock {ev.get('name', 'this product')} now (chase the open PO or order today)",
-                        profit=lost_day * days * gm, cash=-cost,
-                        how=f"Sold {upd:.0f} a day ({_inr(lost_day)} of sales) before it ran out. Acting today saves up to "
-                            f"{days} days out of stock (lead time {lead} days): profit = sales saved x gross margin {gmp}. "
-                            f"Cash: {HORIZON} days of stock at cost.")
+            return _stockout(conn, ev, upd, price, gm, gmp)
     if typ in ("low_stock", "reorder_at_risk"):
         from ..metrics.replenishment import reorder_plan
         try:
@@ -139,6 +129,56 @@ def effect(conn, issue: dict, gm: float, exclude: set | None = None) -> dict:
              "complaints_on_stuck_orders": "Reply to the customers whose orders are stuck"}
     return dict(decision=words.get(typ, issue["title"]), profit=None, cash=None,
                 how="Not sized in rupees yet." if v is None else f"Problem sized at {_inr(v)}; its fix is not sized.")
+
+
+EXPEDITE_DAYS = 7            # ASSUMPTION: a supplier asked to bring an on-time order forward can save about a week
+TOPUP_COVER_DAYS = 30        # an order on its way should cover at least this many days of sales after it lands
+
+
+def _stockout(conn, ev: dict, upd: float, price: float, gm: float, gmp: str) -> dict:
+    """A product out of stock: first look at what is already on its way (open purchase or production order, due date,
+    late or not, how long it lasts), then size the one action that changes the outcome."""
+    from ..metrics.replenishment import supply_status
+    from .catalog import load_client
+    sku, name = ev.get("master_sku_id"), ev.get("name", "this product")
+    lost_day = upd * price
+    cat = conn.execute("select category from dim_product where master_sku_id = ?", (sku,)).fetchone() \
+        if db.table_exists(conn, "dim_product") else None
+    pol = _policy()(cat[0] if cat else "")
+    lead = int(pol["lead_time_days"])
+    unit_cost = price * (1 - gm)
+    s = supply_status(conn, sku, upd, vendors=load_client().directory.get("vendors", {}))
+    sold = f"Sold {upd:.0f} a day ({_inr(lost_day)} of sales) before it ran out."
+    if not s["has_po"]:
+        days = min(lead, RESTOCK_DAYS_SAVED)
+        own = (load_client().directory.get("vendors", {}).get(str(pol.get("vendor", "")), {}).get("supply") == "own_plant")
+        verb = "Schedule a production run of" if own else "Order"
+        return dict(decision=f"{verb} {name} today: nothing is on order",
+                    profit=lost_day * days * gm, cash=-upd * HORIZON * unit_cost,
+                    how=f"{sold} No open {'production' if own else 'purchase'} order for it. Ordering today instead of at "
+                        f"the next weekly review saves up to {days} days out of stock (lead time {lead} days): profit = "
+                        f"sales saved x gross margin {gmp}. Cash: {HORIZON} days of stock at cost.")
+    who = s["vendor"] or "the supplier"
+    kind = "production order" if s["supply"] == "own_plant" else "purchase order"
+    cover = s["covers_days"]
+    short = cover is not None and cover < TOPUP_COVER_DAYS
+    topup_units = max(0.0, upd * TOPUP_COVER_DAYS - s["open_qty"]) if short else 0.0
+    topup = (f" It brings {s['open_qty']:.0f} units, only {cover:.0f} days of sales: add about {topup_units:.0f} "
+             f"units to it." if short else f" It brings {s['open_qty']:.0f} units ({cover:.0f} days of sales).")
+    if s["days_late"] > 0:
+        saved = CHASE_DAYS_SOONER
+        decision = f"Chase {who}: {s['po_no']} for {name} is {s['days_late']} days late" + (" and too small" if short else "")
+        when = f"{kind.capitalize()} {s['po_no']} from {who} was due {s['promised']} and is {s['days_late']} days late."
+        assume = f"Assume chasing brings it {saved} days sooner."
+    else:
+        saved = min(EXPEDITE_DAYS, s["days_to_arrival"])
+        decision = (f"Ask {who} to bring {s['po_no']} forward (due {s['promised']})" +
+                    (" and add to it" if short else ""))
+        when = f"{kind.capitalize()} {s['po_no']} from {who} is on time, due {s['promised']} ({s['days_to_arrival']} days away)."
+        assume = f"Assume a part shipment or an earlier slot saves up to {saved} days."
+    return dict(decision=decision, profit=lost_day * saved * gm, cash=-topup_units * (s["unit_cost"] or unit_cost),
+                how=f"{sold} {when}{topup} {assume} Profit = sales saved x gross margin {gmp}."
+                    + (f" Cash: the extra units at cost." if short else " No extra cash: the order is already placed."))
 
 
 def _inr(x: float) -> str:

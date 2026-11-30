@@ -52,7 +52,9 @@ is ranked by profit. Negative cash means the decision uses cash, for example sto
 | Shipped, not invoiced | value × gross margin | value | – |
 | Channel losing money | 28-day loss × 30/28 | same | ads back to break-even |
 | Unapproved discounts | margin lost last sale | same | it would repeat |
-| Stockout | daily sales × days saved (≤ 14, ≤ lead time) × gross margin | −30 days of stock at cost | acting today saves up to 14 days |
+| Stockout, PO on time | daily sales × days saved (≤ 7) × gross margin | 0, or extra units at cost when the PO covers < 30 days | a part shipment or an earlier slot saves up to 7 days |
+| Stockout, PO late | daily sales × 7 × gross margin | same | chasing brings it 7 days sooner |
+| Stockout, nothing on order | daily sales × days saved (≤ 14, ≤ lead time) × gross margin | −30 days of stock at cost | ordering today instead of at the next review |
 | Runs out before stock could land | sales in the gap × gross margin | −draft POs at cost | – |
 | Late purchase orders | lost sales/day × 7 × gross margin | 0 | chasing brings stock 7 days sooner |
 | Aged stock markdown | about 0 | cash released at cost | margin floor kept |
@@ -69,6 +71,10 @@ is ranked by profit. Negative cash means the decision uses cash, for example sto
 
   Stuck orders rank 6th on profit although they are marked critical: the 30% cancellation assumption is
   conservative, and the reputational cost is not counted.
+
+## Stockouts look at what is already on order
+
+Before saying "order", a stockout decision reads the open purchase orders for that product: the supplier, the due date, whether it is late, and how many days of sales it covers. A supplier marked `supply = "own_plant"` in the vendor directory gets "schedule a production run" instead.
 
 ## Also fixed
 

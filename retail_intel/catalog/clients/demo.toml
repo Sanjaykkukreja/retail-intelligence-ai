@@ -69,6 +69,8 @@ email = "finance@glowbasket.example"
 [directory.vendors.V01]
 name = "Dermalab Contract Manufacturing"
 email = "orders@dermalab.example"
+supply = "contract"            # "vendor" (default), "contract" (contract manufacturer) or "own_plant" (the brand's own
+                               # factory: the agents then talk about production runs instead of purchase orders)
 [directory.vendors.V02]
 name = "Keratin Labs India"
 email = "orders@keratinlabs.example"

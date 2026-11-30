@@ -28,6 +28,29 @@ def open_purchase_orders(conn) -> pd.DataFrame:
     return db.read(conn, "select * from fact_purchase_orders where status = 'open'")
 
 
+def supply_status(conn, master_sku_id: str, units_per_day: float, as_of: str | None = None,
+                  vendors: dict | None = None) -> dict:
+    """What is already on its way for one product: the open purchase order (or production order), who supplies it,
+    when it is due, whether it is late, and how many days of sales it covers. Used before telling anyone to 'order'."""
+    as_of = as_of or _as_of(conn)
+    po = open_purchase_orders(conn)
+    po = po[po["master_sku_id"].astype(str) == str(master_sku_id)] if len(po) else po
+    out = dict(has_po=bool(len(po)))
+    rate = units_per_day                                  # all channels: they restock from the same stock
+    if len(po):
+        p = po.sort_values("promised_date").iloc[0]
+        vendor = (vendors or {}).get(str(p.get("vendor_id")), {})
+        qty = float(po["open_qty"].sum())
+        out.update(po_no=str(p["po_no"]), vendor_id=str(p.get("vendor_id", "")),
+                   vendor=str(p.get("vendor_name") or vendor.get("name", "")),
+                   supply=vendor.get("supply", "vendor"), promised=str(p["promised_date"])[:10],
+                   days_late=int(max(0, (pd.Timestamp(as_of) - pd.Timestamp(p["promised_date"])).days)),
+                   days_to_arrival=int(max(0, (pd.Timestamp(p["promised_date"]) - pd.Timestamp(as_of)).days)),
+                   open_qty=qty, covers_days=round(qty / rate, 1) if rate else None,
+                   unit_cost=float(p.get("unit_cost") or 0), n_pos=int(len(po)))
+    return out
+
+
 def overdue_purchase_orders(conn) -> pd.DataFrame:
     """Open POs whose promised date has passed, with the SKU's stock now: the vendor follow-up list."""
     po = open_purchase_orders(conn)
