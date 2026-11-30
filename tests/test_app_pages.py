@@ -124,6 +124,31 @@ def test_sign_in_screen_for_own_accounts(world, tmp_path):
     assert out[1]["res"] == "ran" and out[1]["ran"] == ["Agents and data"]
 
 
+def test_a_remembered_browser_gets_straight_in(world, tmp_path):
+    """'Keep me signed in': Streamlit Community Cloud strips cookies before they reach the app (the live app asked for
+    the password again after a few minutes), so the browser's own storage hands the token over. A remembered browser
+    goes straight in; a forgotten or revoked token shows the sign-in screen."""
+    from retail_intel import db
+    from retail_intel.platform import access
+    db_path = tmp_path / "rem.db"
+    shutil.copy(world["db_path"], db_path)
+    c = db.connect(db_path)
+    access.ensure(c)
+    access.add_member(c, "asha@brand.in", "viewer", "Asha", by="test")
+    c.execute("update members set must_change = 0 where email = 'asha@brand.in'")
+    c.commit()
+    tok = access.start_session(c, "asha@brand.in")
+    old = access.start_session(c, "asha@brand.in")
+    access.end_session(c, old)
+    c.close()
+    env = dict(ADMIN_EMAILS="boss@brand.in", ADMIN_PASSWORD="Admin-pass-123")
+    out = run_cases(db_path, [dict(state={"_test_page": "Today", "_test_browser": {"ri_signin": tok}}),
+                              dict(state={"_test_page": "Today", "_test_browser": {"ri_signin": old}}),
+                              dict(state={"_test_page": "Today", "_test_browser": {}})], **env)
+    assert out[0]["res"] == "ran" and out[0]["ran"] == ["Today"]
+    assert out[1]["res"] == "stopped" and out[2]["res"] == "stopped"
+
+
 def test_edit_tiles_swaps_one_number_for_another(world, tmp_path):
     from retail_intel import db
     from retail_intel.platform import home

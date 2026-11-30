@@ -1,0 +1,47 @@
+<!doctype html>
+<html><head><meta charset="utf-8"></head><body>
+<script>
+// Remembers the sign-in token in this browser (localStorage plus a cookie on the app's own address) and hands it to
+// the app. Needed because Streamlit Community Cloud removes cookies before they reach the app's server.
+(function () {
+  function send(type, data) {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data || {}), "*");
+  }
+  function getCookie(k) {
+    var m = document.cookie.match(new RegExp("(?:^|; )" + k + "=([^;]*)"));
+    return m ? decodeURIComponent(m[1]) : null;
+  }
+  var last = null;
+  window.addEventListener("message", function (ev) {
+    var d = ev.data;
+    if (!d || d.type !== "streamlit:render") return;
+    var a = d.args || {};
+    var sig = JSON.stringify(a);
+    if (sig === last) return;
+    last = sig;
+    var k = a.name, out = { nonce: a.nonce || "", action: a.action };
+    try {
+      if (a.action === "get") {
+        var v = null;
+        try { v = window.localStorage.getItem(k); } catch (e) {}
+        if (!v) v = getCookie(k);
+        out.value = v || "";
+      } else if (a.action === "set") {
+        try { window.localStorage.setItem(k, a.value); } catch (e) {}
+        var dt = new Date(Date.now() + (a.days || 30) * 864e5);
+        document.cookie = k + "=" + encodeURIComponent(a.value) + "; expires=" + dt.toUTCString() +
+          "; path=/; SameSite=Lax; Secure";
+        out.ok = true;
+      } else if (a.action === "clear") {
+        try { window.localStorage.removeItem(k); } catch (e) {}
+        document.cookie = k + "=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=Lax; Secure";
+        out.ok = true;
+      }
+    } catch (e) { out.error = String(e); }
+    send("streamlit:setComponentValue", { value: out, dataType: "json" });
+  });
+  send("streamlit:componentReady", { apiVersion: 1 });
+  send("streamlit:setFrameHeight", { height: 0 });
+})();
+</script>
+</body></html>

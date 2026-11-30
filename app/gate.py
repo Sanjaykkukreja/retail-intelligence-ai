@@ -22,10 +22,32 @@ def _door(title: str, text: str) -> None:
 
 
 COOKIE = "ri_signin"
+_STORE = None
+
+
+def _browser(action: str, key: str, value: str = "", days: int = 0, nonce: str = "") -> dict | None:
+    """Talk to the browser's own storage (app/components/browser_store). Returns the browser's answer, or None
+    until it has answered (the first run after a page load). Streamlit Community Cloud strips cookies before they
+    reach the app, so the browser itself reads the token and hands it over."""
+    global _STORE
+    try:
+        import streamlit.components.v1 as components
+        from pathlib import Path
+        if _STORE is None:
+            _STORE = components.declare_component("browser_store", path=str(Path(__file__).parent / "components" / "browser_store"))
+        r = _STORE(action=action, name=COOKIE, value=value, days=days, nonce=nonce, key=key, default=None)
+    except Exception:
+        return None
+    return r if isinstance(r, dict) and r.get("action") == action else None
 
 
 def _cookie() -> str | None:
-    """The remembered-browser token, read from the request (Streamlit's read-only cookie view)."""
+    """The remembered-browser token: from the browser's own storage; else from the request's cookies (works when the
+    app runs on our own server, not on Community Cloud)."""
+    n = str(st.session_state.get("_get_n", 0))          # a new key after sign-out, so an old answer is never reused
+    r = _browser("get", "bs_get" + n, nonce=n)
+    if r and r.get("nonce") == n and r.get("value"):
+        return r["value"]
     try:
         v = st.context.cookies.get(COOKIE)
         return v if isinstance(v, str) and v else None
@@ -34,25 +56,24 @@ def _cookie() -> str | None:
 
 
 def _write_cookie(value: str, days: int) -> None:
-    """Browsers keep the token for 'keep me signed in'. Streamlit cannot set cookies itself, so a tiny script on the
-    page does it. (Safari keeps script-set cookies for at most 7 days; each visit renews it.)"""
-    import streamlit.components.v1 as components
-    expiry = "'Thu, 01 Jan 1970 00:00:00 GMT'" if days <= 0 else "d.toUTCString()"
-    js = ("<script>(function(){var d=new Date();d.setTime(d.getTime()+" + str(max(days, 0)) + "*864e5);"
-          "var e=" + expiry + ";"
-          "try{window.parent.document.cookie='" + COOKIE + "=" + value + "; expires='+e+'; path=/; SameSite=Lax; Secure';}"
-          "catch(x){}})();</script>")
-    components.html(js, height=0)
+    """Ask the browser to remember (or forget) the token. Kept on the page until the browser confirms, so a quick
+    rerun cannot drop it. (Safari keeps script-set storage for at most 7 days without a visit; each visit renews it.)"""
+    nonce = (value or "clear")[:12]
+    action = "set" if days > 0 and value else "clear"
+    r = _browser(action, f"bs_{action}", value, days, nonce)
+    if r and r.get("ok") and r.get("nonce") == nonce:
+        st.session_state.pop("_set_cookie", None) if action == "set" else st.session_state.pop("_clear_cookie", None)
 
 
 def sign_out(conn, persist=None) -> None:
     """End this browser's sign-in on the server and in the browser."""
-    access.end_session(conn, st.session_state.get("_token") or _cookie())
+    access.end_session(conn, st.session_state.get("_token"))
     if persist:
         persist()
     for k in ("_user", "_token", "_pending", "_set_cookie"):
         st.session_state.pop(k, None)
     st.session_state["_clear_cookie"] = True
+    st.session_state["_get_n"] = st.session_state.get("_get_n", 0) + 1
 
 
 def _finish(conn, user: dict, keep: bool, persist=None) -> None:
@@ -68,20 +89,23 @@ def _finish(conn, user: dict, keep: bool, persist=None) -> None:
 
 def _accounts(conn, company: str, persist=None) -> dict:
     """Our own sign-in: email and password; first password changed on first sign-in; remembered browsers."""
-    if st.session_state.get("_set_cookie"):                           # just signed in with 'keep me signed in'
-        _write_cookie(st.session_state.pop("_set_cookie"), access.REMEMBER_DAYS)
+    if st.session_state.get("_set_cookie"):                           # remember this browser (until confirmed)
+        _write_cookie(st.session_state["_set_cookie"], access.REMEMBER_DAYS)
+    if st.session_state.get("_clear_cookie"):                         # signed out: forget it (until confirmed)
+        _write_cookie("", 0)
     if st.session_state.get("_user"):
         return dict(st.session_state["_user"])
     if not st.session_state.get("_clear_cookie"):
-        u = access.session_user(conn, _cookie())                       # a browser that was told to remember
+        tok = _cookie()
+        u = access.session_user(conn, tok)                             # a browser that was told to remember
         if u and not u["must_change"]:
             st.session_state["_user"] = {k: u[k] for k in ("email", "name", "role")}
-            st.session_state["_token"] = _cookie()
-            _write_cookie(_cookie(), access.REMEMBER_DAYS)             # renew (keeps Safari's 7-day limit rolling)
+            st.session_state["_token"] = tok
+            st.session_state["_set_cookie"] = tok                      # renew (keeps Safari's 7-day limit rolling)
+            if persist:
+                persist()
+            st.rerun()
             return dict(st.session_state["_user"])
-    else:
-        _write_cookie("", 0)
-        st.session_state.pop("_clear_cookie", None)
 
     pending = st.session_state.get("_pending")
     _, mid, _ = st.columns([1, 1.4, 1])

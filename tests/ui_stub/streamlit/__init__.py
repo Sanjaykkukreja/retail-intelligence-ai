@@ -90,3 +90,25 @@ class _Secrets:
     def __contains__(self, k): raise FileNotFoundError("no secrets")
 secrets = _Secrets()
 sidebar = _root
+
+
+# streamlit.components.v1: html() is drawn as nothing; declare_component() returns a fake of the browser-storage
+# helper (app/components/browser_store) backed by session_state["_test_browser"], so remembered sign-ins can be tested
+import types as _types
+BROWSER = {}
+def _html(*a, **k): LOG.append(("html", a))
+def _declare(_name, path=None, url=None):
+    def call(action="get", name="", value="", days=0, nonce="", key=None, default=None):
+        store = session_state.get("_test_browser", BROWSER)
+        if action == "get":
+            return {"action": "get", "nonce": nonce, "value": store.get(name, "")}
+        if action == "set":
+            store[name] = value
+        if action == "clear":
+            store.pop(name, None)
+        LOG.append(("BROWSER", (action, name)))
+        return {"action": action, "nonce": nonce, "ok": True}
+    return call
+_v1 = _types.ModuleType("streamlit.components.v1"); _v1.html = _html; _v1.declare_component = _declare
+components = _types.ModuleType("streamlit.components"); components.v1 = _v1
+sys.modules["streamlit.components"] = components; sys.modules["streamlit.components.v1"] = _v1
