@@ -63,6 +63,7 @@ class AgentResult:
     handoffs: list = field(default_factory=list)        # case ids handed to other agents
     actions_proposed: list = field(default_factory=list)  # action ids waiting for approval
     case_updates: list = field(default_factory=list)
+    lessons: list = field(default_factory=list)         # what this answer taught the agents (saved to memory)
 
     @property
     def exploratory(self) -> bool:
@@ -150,12 +151,24 @@ class Agent:
                     res.stopped = "no_model"
                 else:
                     self._reason(conn, question, hist, plan, res)
+                    self._learn(conn, question, hist, res)
             res.cost_usd = cost_usd(res.usage)
             res.latency_s = round(time.time() - t0, 2)
             self._persist(conn, question, res)
             return res
         finally:
             conn.close()
+
+    def _learn(self, conn, question: str, hist: list, res: AgentResult) -> None:
+        """Save what this exchange taught (an owner's correction, or a gap the agent caught itself) as a lesson every
+        agent applies from the next answer. Never stops the answer if it fails."""
+        from . import lessons as _lessons
+        try:
+            prev = next((h["content"] for h in reversed(hist) if h.get("role") == "assistant"), "")
+            res.lessons = _lessons.capture(conn, res.agent, res.session_id, question, prev, res.answer, self.router_model)
+            res.answer = _lessons.strip_lesson_lines(res.answer)
+        except Exception:
+            res.lessons = []
 
     # ------------------------------------------------------------------------------------------------ role scope
     def _scoped(self, plan):
@@ -259,7 +272,9 @@ class Agent:
         b = self.budget
         from ..platform.team import META_TOOLS, meta_tool_schemas, team_text
         from ..platform.cases import inbox_text
-        system = build_system(self.template) + memory.long_term_context(conn)
+        from . import lessons as _lessons
+        system = (build_system(self.template) + memory.long_term_context(conn)
+                  + _lessons.for_prompt(conn, self.template.id if self.template else None))
         meta = []
         if self.template is not None:
             names = {t.id: t.name for t in self.team}

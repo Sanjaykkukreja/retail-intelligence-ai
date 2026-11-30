@@ -533,6 +533,8 @@ def page_ask():
         if not allowed("ask"):
             st.info("Your role can read answers but not ask new questions. Ask your admin for the manager role.")
             return
+        st.caption("Agents can miss things. If an answer is wrong or incomplete, just say so in your reply "
+                   "(\"did you check the open PO?\"): the agent checks again, and every agent remembers the lesson.")
         typed = st.chat_input(f"Ask the {t.name}...")
         q = typed or q or st.session_state.pop("ask_prefill", None)
         if q:
@@ -567,6 +569,7 @@ def page_ask():
                              if r.actions_proposed else [])
                 if team_bits:
                     st.info("Team work: " + "; ".join(team_bits) + ".")
+                _show_lessons(r.lessons)
             st.session_state.chat.append(("assistant", r.answer))
         if st.session_state.chat and st.button("New conversation", icon=":material/add:"):
             st.session_state.chat, st.session_state.session_id = [], None
@@ -717,15 +720,26 @@ def _ask_agent_on_issue(key: str, head: dict, agent_id: str, question: str):
               + (question.strip() or "Look into it again: what is causing it, has it changed, and what should we do now?"))
     with st.spinner(f"The {t.name} is looking into it..."):
         try:
-            r = Agent.from_env(S.db_path, template=t).ask(prompt)
+            # one conversation per issue: a follow-up ("did you check the PO?") is read against the earlier reply
+            r = Agent.from_env(S.db_path, template=t).ask(prompt, f"issue:{key}")
         except Exception as e:
             from retail_intel.agent.models import explain_ai_error
             st.session_state["_iss_note_err"] = explain_ai_error(e)
             return False
     from retail_intel.platform import issues
     issues.record_agent_reply(S.conn, key, agent_id, question.strip() or "Look into it again", r.answer, who(), S.agents)
+    if r.lessons:
+        st.session_state["_iss_learned"] = [l["lesson"] for l in r.lessons]
     S.persist()
     return True
+
+
+def _show_lessons(found: list):
+    """What an answer taught the agents (saved as a lesson every agent applies from now on)."""
+    for l in found or []:
+        verb = "Already known, counted again" if l.get("repeated") else "Learned"
+        st.success(f"**{verb}:** {l['lesson']}  \nEvery agent applies this from the next answer. Review or undo it in "
+                   "Agents and data, Learning.", icon=":material/school:")
 
 
 def _action_done(key: str, msg: str):
@@ -813,6 +827,8 @@ def issue_detail(key: str):
                     "**This issue is closed.** Reopen it, or set a reminder to look at it again.")
         if st.session_state.get("_iss_note"):
             st.success(st.session_state.pop("_iss_note"))
+        if st.session_state.get("_iss_learned"):
+            _show_lessons([dict(lesson=x) for x in st.session_state.pop("_iss_learned")])
         choice = st.segmented_control("Action", menu, key=f"iss_act_{key}", label_visibility="collapsed") or ""
         if choice == "Ask the agent":
             agents = [a.id for a in S.agents]
@@ -1344,11 +1360,52 @@ def demo_reset_panel():
         st.rerun()
 
 
+def learning_panel():
+    """What the agents learned from corrections in the chat: in use now, and the product gaps queued for the build."""
+    from retail_intel.agent import lessons as L
+    df = L.all_lessons(S.conn)
+    st.caption("Nobody trains anything by hand. When someone corrects an agent in the chat, or an agent notices a gap "
+               "itself, it saves a lesson that every agent applies from the next answer. Facts about this business stay "
+               "here; gaps in the product's logic are also queued for the next common build, so every client gets the fix.")
+    if df.empty:
+        st.info("No lessons yet. Correct an agent in Ask an agent (\"did you check the open PO?\") and it appears here.")
+        return
+    live = df[(df["active"] == 1) & (df["build_status"] != "built")]
+    queue = df[(df["scope"] == "product") & df["build_status"].isin(["new", "in_build"])]
+    c = st.columns(3)
+    c[0].metric("Lessons in use", len(live))
+    c[1].metric("About this business", int((live["scope"] == "client").sum()))
+    c[2].metric("Queued for the build", len(queue))
+    show = df.assign(status=df.apply(lambda r: "forgotten" if not r["active"] else
+                                     ("built into the product" if r["build_status"] == "built" else "in use"), axis=1),
+                     scope=df["scope"].map({"client": "this business", "product": "product gap"}))
+    table(show[["id", "lesson", "scope", "kind", "source", "uses", "status", "build_status", "created_at"]]
+          .rename(columns={"uses": "repeated", "build_status": "build"}))
+    if allowed("edit_rules"):
+        with st.container(border=True):
+            card_title("Change a lesson", "Forget it if it is wrong; mark a product gap once a build handles it")
+            pick = st.selectbox("Lesson", list(df["id"]), key="ls_pick",
+                                format_func=lambda i: f"#{i} " + df.set_index("id").loc[i, "lesson"][:90])
+            a, b, c2, d = st.columns(4)
+            if a.button("Forget", key="ls_forget"):
+                L.update(S.conn, pick, active=0); S.persist(); st.rerun()
+            if b.button("Keep for this business only", key="ls_client"):
+                L.update(S.conn, pick, scope="client", build_status="not_needed"); S.persist(); st.rerun()
+            if c2.button("Mark built", key="ls_built"):
+                L.update(S.conn, pick, build_status="built"); S.persist(); st.rerun()
+            if d.button("Use again", key="ls_on"):
+                L.update(S.conn, pick, active=1); S.persist(); st.rerun()
+    st.download_button("Download the build queue (for the next build session)", L.build_queue_markdown(S.conn, S.client.name),
+                       file_name="build_queue.md", mime="text/markdown", icon=":material/download:", key="ls_dl")
+
+
 def page_setup():
     page_header("Agents and data", "Which agents run and what data they need, the rules behind every number, "
                 "and whether the data can be trusted.")
-    tab_agents, tab_sched, tab_people, tab_defs, tab_health = st.tabs(
-        ["Agent catalog", "Schedule", "People and access", "Definitions", "Data health"])
+    tab_agents, tab_sched, tab_people, tab_defs, tab_health, tab_learn = st.tabs(
+        ["Agent catalog", "Schedule", "People and access", "Definitions", "Data health", "Learning"])
+    with tab_learn:
+        learning_panel()
     with tab_people:
         people_and_access()
     with tab_sched:

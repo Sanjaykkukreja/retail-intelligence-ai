@@ -12,7 +12,7 @@ from pathlib import Path
 from .. import db
 from .state import STATE_TABLES
 
-KEEP = {"members", "login_sessions", "directory_entries", "ui_prefs"}
+KEEP = {"members", "login_sessions", "directory_entries", "ui_prefs", "agent_lessons"}   # lessons survive a reset
 RESET_TABLES = [t for t in STATE_TABLES if t not in KEEP]
 
 

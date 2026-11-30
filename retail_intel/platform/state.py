@@ -41,6 +41,7 @@ STATE_TABLES = {
     "routine_runs": "append",
     "members": "replace",
     "login_sessions": "replace",
+    "agent_lessons": "replace",
     "directory_entries": "replace",
     "issue_state": "replace",
     "issue_events": "append",
@@ -202,6 +203,8 @@ def _ensure_local_tables(conn) -> None:
     ensure_recs(conn)
     ensure_messages(conn)
     action_engine.ensure(conn)
+    from ..agent import lessons
+    lessons.ensure(conn)
     cases.ensure(conn)
 
 
