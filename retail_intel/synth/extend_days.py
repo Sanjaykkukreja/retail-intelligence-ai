@@ -235,9 +235,10 @@ def extend(src_dir: str | Path, truth_dir: str | Path, through: date = THROUGH, 
     _write(pd.concat([sess, pd.DataFrame(new_sess)], ignore_index=True), src, "website/web_sessions.csv")
     _write(pd.concat([tix, pd.DataFrame(new_tix)], ignore_index=True), src, "crm/crm_tickets.csv")
     _write(pos, src, "purchasing/purchase_orders.csv")
-    from .channels import extend_channels                   # marketplaces and quick commerce, when the data has them
+    from .channels import extend_channels, extend_refunds   # marketplaces and quick commerce, when the data has them
     ch_lines = extend_channels(src, days)
-    out = dict(added_days=len(days), channel_lines=ch_lines, first=days[0].isoformat(), last=days[-1].isoformat(),
+    refunds_added = extend_refunds(src, days)               # refunds keep arriving on the new days
+    out = dict(added_days=len(days), channel_lines=ch_lines, refunds_added=refunds_added, first=days[0].isoformat(), last=days[-1].isoformat(),
                old_stuck_dispatched=sorted(freed), new_stuck=stuck_new, billed_unbilled=sorted(to_bill),
                received=sorted(RECEIVE), new_stockout_wms=run_out,
                new_stockout_barcode=wms_to_bc.get(run_out), new_orders=ref_no)

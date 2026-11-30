@@ -56,4 +56,11 @@ def clear_state(conn, store=None) -> int:
     db.write(conn, pd.DataFrame([dict(key=k, value=str(v)) for k, v in DEFAULT_CONTEXT.items()]), "business_context")
     _ensure_local_tables(conn)
     conn.commit()
+    # the agents' recommendations were cleared with the rest: raise them again from today's findings, as a data
+    # load would, so the issues come back (otherwise only the work lists would show until the next load)
+    from ..actions import sync_recommendations
+    from ..findings import run_all_findings, save_findings
+    f = run_all_findings(conn)
+    save_findings(conn, f)
+    sync_recommendations(conn, f)
     return n

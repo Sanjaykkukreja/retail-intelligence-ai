@@ -39,6 +39,12 @@ def append(conn, session_id: str, role: str, content: str) -> None:
 def long_term_context(conn, max_items: int = 15) -> str:
     lines = [f"Data is complete through {_as_of(conn)} (treat that as 'today' / 'yesterday')."]
     lines.append("Business rules: " + ", ".join(f"{k}={v:g}" for k, v in context(conn).items()))
+    from ..platform.data_health import warnings as _dh
+    w = _dh(conn)
+    if w:
+        lines.append("DATA HEALTH - say this whenever an answer uses these feeds (totals for the missing days are "
+                     "understated, not a real drop):")
+        lines += [f"- {x}" for x in w]
     if db.table_exists(conn, "questions"):
         ans = conn.execute("select question, answer from questions where status='answered' order by answered_at desc limit ?",
                            (max_items,)).fetchall()

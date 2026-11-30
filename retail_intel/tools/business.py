@@ -65,3 +65,40 @@ def customer_cohorts(conn):
       "checkouts, orders, and view-to-cart, cart-to-checkout, checkout-to-order and session conversion rates.")
 def website_funnel_monthly(conn):
     return customers.funnel_monthly(conn)
+
+
+@tool("kpi_scorecard", "Every business KPI for a period against the period before (Sales, Profit, Channels, Customers, "
+      "Website, Operations, Right now), each with its agreed definition, whether the client has signed that "
+      "definition off, and its owner. Use these names and definitions when quoting a KPI.",
+      {"period": {"type": "string", "enum": ["Last 28 days", "Month to date", "Last full month", "Last 3 full months",
+                                              "Last 12 months"]},
+       "group": {"type": "string", "description": "optional: only this group"}}, ["period"])
+def kpi_scorecard(conn, period="Last 28 days", group=None):
+    from ..metrics import scorecard as sc
+    from ..metrics.common import as_of
+    from ..platform.definitions import kpi_approvals
+    df = sc.compute(conn, as_of(conn), period, client=_client())
+    if group:
+        df = df[df["group"].str.lower() == group.lower()]
+    cat, appr = sc.by_name(), kpi_approvals(conn)
+    out = df.assign(definition=df["name"].map(lambda k: cat[k].definition),
+                    definition_agreed=df["name"].map(lambda k: appr.get(k) or "not yet agreed"))
+    return dict(period=period, start=df.attrs.get("start"), end=df.attrs.get("end"),
+                compared_with=f"{df.attrs.get('prev_start')} to {df.attrs.get('prev_end')}",
+                kpis=out[["group", "kpi", "this_period", "previous_period", "change", "definition", "definition_agreed"]])
+
+
+@tool("decide_this_week", "Open issues as ranked decisions: what to do, its effect over the next 30 days on profit and "
+      "on cash (negative cash = uses cash), and how each effect was sized, including assumptions.")
+def decide_this_week(conn):
+    from ..platform import decide
+    from ..platform.catalog import active_agents
+    d = decide.this_week(conn, active_agents(_client()), 0)
+    return d[["rank", "decision", "owner_name", "profit", "cash", "how", "key"]] if len(d) else d
+
+
+@tool("data_health", "Is each data feed fresh, complete and the expected shape? Status per feed (up to date, late, "
+      "stale, thin, columns changed, not connected), data-through date, days behind and what it means.")
+def data_health_tool(conn):
+    from ..platform import data_health
+    return data_health.latest(conn)

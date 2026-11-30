@@ -61,5 +61,7 @@ def run_pipeline(source_dir: str | Path = SOURCE_DIR, db_path: str | Path = DB_P
     conn.execute("create table if not exists pipeline_runs (run_at text, status text)")
     conn.execute("insert into pipeline_runs values (?, 'ok')", (datetime.now().isoformat(timespec="microseconds"),))
     conn.commit()
+    from .platform import data_health                    # is each feed fresh, complete, the expected shape?
+    result["data_health"] = data_health.save(conn)
     conn.close()
     return result

@@ -293,6 +293,23 @@ def channel_margin_findings(conn, as_of, monthly_rev):
     from .platform.catalog import load_client
     start = shift(as_of, -27)
     ce = pnl.channel_economics(conn, start, as_of, load_client())
+    # a channel whose settlement report is late is judged on its own last 28 days of data, otherwise its missing
+    # sales days would be charged a full 28 days of ads and the loss would look bigger than it is
+    last = dict(conn.execute("""select coalesce(channel, 'website'), max(order_date) from fact_order_line
+                                group by 1""").fetchall())
+    from .metrics.pnl import LABEL
+    rows = []
+    for _, r in ce.iterrows():
+        ch = next((k for k, v in LABEL.items() if v == r["channel"]), None)
+        end = last.get(ch, as_of)
+        if ch and end and end < as_of:
+            own = pnl.channel_economics(conn, shift(end, -27), end, load_client())
+            own = own[own["channel"] == r["channel"]]
+            if len(own):
+                r = own.iloc[0].copy()
+                r["data_through"] = end
+        rows.append(r)
+    ce = pd.DataFrame(rows) if rows else ce
     out = []
     for _, r in ce[ce["cm2_pct"] < CHANNEL_LOSS_PCT].iterrows():
         loss = -r["cm2_pct"] / 100 * r["net_revenue"]
@@ -300,7 +317,8 @@ def channel_margin_findings(conn, as_of, monthly_rev):
         before = prev.set_index("channel")["roas"].get(r["channel"]) if len(prev) else None
         out.append(_f("channel_margin", str(r["channel"]).lower().replace(" ", "_"), start, _severity(loss, monthly_rev),
                       f"{r['channel']} loses money after fees and ads: contribution {r['cm2_pct']:.1f}% of its sales, "
-                      f"last 28 days (ads return {r['roas']:.1f}x" + (f", was {before:.1f}x three months ago)" if before else ")"),
+                      f"last 28 days{' of its data, to ' + r['data_through'] if pd.notna(r.get('data_through')) else ''} "
+                      f"(ads return {r['roas']:.1f}x" + (f", was {before:.1f}x three months ago)" if before else ")"),
                       loss, dict(channel=r["channel"], net_revenue=r["net_revenue"], cost_to_serve_pct=r["cost_to_serve_pct"],
                                  cm1_pct=r["cm1_pct"], marketing=r["marketing"], roas=r["roas"], roas_before=before,
                                  cm2_pct=r["cm2_pct"]),

@@ -157,7 +157,10 @@ def test_reset_clears_work_but_keeps_people(multi, tmp_path):
 
     n = demo_reset.clear_state(conn, FakeStore())
     assert n > 0 and "issue_state" in cleared and "members" not in cleared
-    assert issues.list_issues(conn, ag).empty
+    li = issues.list_issues(conn, ag)
+    assert (li["status"] == "open").all() and li["last_action"].fillna("").eq("").all()   # nothing acted on any more
+    scheduler.run_routine(conn, cl, ag, "manual", "test")              # the reset then runs the agents once
+    assert "paid_not_dispatched:all" in set(issues.list_issues(conn, ag)["key"])   # finding issues come back too
     assert "asha@example.com" in set(access.members(conn)["email"])
     assert demo_reset.is_current_scale(multi["src"]) and not demo_reset.is_current_scale(tmp_path / "nothing")
 
@@ -238,3 +241,120 @@ def test_today_shows_ebitda_and_it_opens_the_pnl(multi, tmp_path):
     t = {x["name"]: x for x in home.tiles(conn, active_agents(load_client()))}
     assert "ebitda_pct_28d" in t and t["ebitda_pct_28d"]["page"] == "Business"
     assert t["ebitda_pct_28d"]["text"].endswith("%") and t["ebitda_pct_28d"]["tone"] in ("good", "bad")
+
+
+# ------------------------------------------------------------------ trust: data health, agreed KPIs, decide this week
+@pytest.fixture(scope="module")
+def ext(multi, tmp_path_factory):
+    """The multi-channel world six days later (Flipkart's settlement arrives two days late), agents run once."""
+    from retail_intel.platform import scheduler
+    from retail_intel.platform.catalog import active_agents
+    from retail_intel.synth.extend_days import extend
+    root = tmp_path_factory.mktemp("ext2")
+    src, truth, dbp = root / "src", root / "truth", root / "e.db"
+    shutil.copytree(multi["src"], src)
+    shutil.copytree(multi["truth_dir"], truth)
+    shutil.copy(multi["db"], dbp)                    # keeps the column memory of the first load
+    out = extend(src, truth)
+    assert run_pipeline(src, dbp, overrides_path=None)["status"] == "ok"
+    conn = db.connect(dbp)
+    cl = load_client()
+    ag = active_agents(cl)
+    scheduler.run_routine(conn, cl, ag, "manual", "test")
+    yield dict(conn=conn, agents=ag, client=cl, out=out, db=dbp)
+    conn.close()
+
+
+def test_data_health_flags_the_late_flipkart_feed(ext):
+    from retail_intel.agent.memory import long_term_context
+    from retail_intel.platform import data_health as dh
+    h = dh.latest(ext["conn"]).set_index("feed")
+    assert h.loc["Flipkart settlement", "status"] == dh.LATE and h.loc["Flipkart settlement", "days_behind"] == 2
+    assert h.loc["Flipkart settlement", "data_through"] == "2026-11-27"
+    for f in ("Website sales (billing)", "Amazon settlement", "Refunds", "Warehouse stock counts"):
+        assert h.loc[f, "status"] == dh.OK, f                                   # refunds keep arriving on new days
+    w = dh.warnings(ext["conn"])
+    assert w == ["Flipkart settlement is 2 days behind (data through 2026-11-27): recent totals leave it out."]
+    assert "DATA HEALTH" in long_term_context(ext["conn"]) and w[0] in long_term_context(ext["conn"])
+    assert ext["out"]["refunds_added"] > 0
+
+
+def test_data_health_catches_partial_files_renamed_columns_and_missing_sources(ext, world, tmp_path):
+    from retail_intel.platform import data_health as dh
+    dbp = tmp_path / "h.db"
+    shutil.copy(ext["db"], dbp)
+    c = db.connect(dbp)
+    last = c.execute("select max(date) from raw_web_daily_items").fetchone()[0]
+    c.execute("delete from raw_web_daily_items where date = ? and rowid % 4 <> 0", (last,))   # 3/4 of the day lost
+    c.execute('alter table raw_web_sessions rename column sessions to session_count')
+    h = dh.check(c).set_index("feed")
+    assert h.loc["Website analytics: product views", "status"] == dh.THIN
+    assert h.loc["Website analytics: sessions", "status"] == dh.CHANGED
+    assert "added: session_count" in h.loc["Website analytics: sessions", "note"]
+    assert "removed: sessions" in h.loc["Website analytics: sessions", "note"]
+    w = dh.check(world["conn"], remember_columns=False).set_index("feed")       # website-only data
+    assert w.loc["Ad spend", "status"] == dh.MISSING and "CM2" in w.loc["Ad spend", "note"]
+    assert "Amazon settlement" not in w.index and w.loc["Website sales (billing)", "status"] == dh.OK
+
+
+def test_every_kpi_has_a_definition_an_owner_and_can_be_signed_off(ext, tmp_path, monkeypatch):
+    from retail_intel.metrics import scorecard as sc
+    from retail_intel.platform import definitions as d
+    cat = sc.catalogue()
+    assert all(m.definition and m.owner for m in cat)
+    dbp = tmp_path / "d.db"
+    shutil.copy(ext["db"], dbp)
+    c = db.connect(dbp)
+    reg = d.register(c)
+    k = reg[reg["kind"] == "kpi"]
+    assert len(k) == len(cat) and (k["signed_off"] == "not signed off").all()
+    n = d.sign_off_many(c, list(k.loc[k["group"] == "Profit (P&L)", "name"]), "cfo@brand.in")
+    appr = d.kpi_approvals(c)
+    assert n == sum(m.group == "Profit (P&L)" for m in cat)
+    assert appr["ebitda"].startswith("cfo@brand.in on ") and appr["net_revenue"] == ""
+    # changing a definition voids its sign-off until it is agreed again
+    monkeypatch.setitem(sc.DEFINITIONS, "ebitda", "CM2 minus fixed costs, before one-off items.")
+    assert d.kpi_approvals(c)["ebitda"] == ""
+    assert "definition changed since" in d.register(c).set_index("key").loc["ebitda", "signed_off"]
+
+
+def test_decide_this_week_ranks_by_profit_with_cash_and_reasons(ext):
+    from retail_intel.platform import decide, issues
+    d = decide.this_week(ext["conn"], ext["agents"], 0)
+    assert len(d) == (issues.list_issues(ext["conn"], ext["agents"])["status"] == "open").sum()
+    sized = d.dropna(subset=["profit"])
+    assert list(sized["profit"]) == sorted(sized["profit"], reverse=True)
+    assert d["how"].str.len().gt(20).all() and list(d["rank"]) == list(range(1, len(d) + 1))
+    gm = decide._gm(ext["conn"])
+    row = d.set_index("type")
+    li = issues.list_issues(ext["conn"], ext["agents"]).set_index("key")
+    v = li.loc["paid_not_dispatched:all", "impact_inr"]
+    assert abs(row.loc["paid_not_dispatched", "profit"] - v * decide.CANCEL_SHARE * gm) <= 1
+    assert abs(row.loc["paid_not_dispatched", "cash"] - v * decide.CANCEL_SHARE) <= 1
+    assert "assume 30%" in row.loc["paid_not_dispatched", "how"]
+    if "channel_margin" in row.index:
+        loss = li.loc["channel_margin:flipkart", "impact_inr"]
+        assert abs(row.loc["channel_margin", "profit"] - loss * 30 / 28) <= 1
+    if "low_stock" in row.index and "stockout" in row.index:
+        assert row.loc["low_stock"]["cash"] <= 0                                 # buying stock uses cash
+    d5 = decide.this_week(ext["conn"], ext["agents"])
+    assert len(d5) == min(5, len(d))
+
+
+def test_trust_screens_run(ext, tmp_path):
+    from tests.test_app_pages import run_cases
+    dbp = tmp_path / "ui.db"
+    shutil.copy(ext["db"], dbp)
+    cases = [dict(state={"_test_page": "Today"}),
+             dict(state={"_test_page": "Business", "sc_defs": True}),
+             dict(state={"_test_page": "Agents and data", "def_kind": "KPIs"}),
+             dict(state={"_test_page": "Agents and data", "def_kind": "KPIs", "so_grp": "Sales"}, press=["so_grp_btn"]),
+             dict(state={"_test_page": "Issues", "issue": "paid_not_dispatched:all"})]
+    out = run_cases(dbp, cases)
+    for c, o in zip(cases, out):
+        assert o["res"] == "ran", (c, o["res"])
+    today = out[0]
+    assert "Data health" in today["md"] and "Flipkart settlement" in today["md"]               # the banner
+    assert "profit**]" in today["md"] and any(b.startswith(("Get the", "Restock", "Cut ", "Place the", "Invoice"))
+                                              for b in today["buttons"])                     # ranked decisions
+    assert "KPIs:" in out[2]["md"] and "definitions agreed" in out[2]["md"]

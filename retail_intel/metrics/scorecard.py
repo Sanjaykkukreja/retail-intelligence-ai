@@ -38,6 +38,71 @@ class Metric:
     better: str              # up | down | "" (neither: a spend, a share)
     fn: Callable | None = None
     kind: str = "period"     # period | now
+    definition: str = ""     # what exactly is counted, in plain words (signed off by the client)
+    owner: str = ""          # the agent (role) answerable for it
+
+
+# What each KPI means. One place: the Business page, the Definitions tab and the agents all read these.
+DEFINITIONS = {
+    "net_revenue": "Sales ex-GST after discounts, minus refunds, on paid orders that were not returned to origin; all channels.",
+    "gross_sales": "Units sold x MRP, before any discount; ex-GST; all channels.",
+    "orders": "Website orders counted one by one, plus the orders each marketplace reports in its settlement.",
+    "units": "Units on recognised sales lines, all channels.",
+    "aov": "Net sales before refunds / orders.",
+    "discount_pct": "Discount / sales at MRP, all channels.",
+    "returns": "Refunds paid in the period, ex-GST, by refund date.",
+    "return_rate_pct": "Refunds / (net revenue + refunds).",
+    "gross_margin_pct": "(Net revenue - cost of goods sold) / net revenue. Cost = landed cost of the batch shipped.",
+    "gross_margin": "Net revenue - cost of goods sold.",
+    "cost_to_serve_pct": "Channel commission and fees + shipping + payment gateway and COD fees + packaging, / net revenue. "
+                         "Rates from the client's rate card.",
+    "cm1_pct": "Gross margin - cost to serve, / net revenue.",
+    "marketing": "Ad spend on every platform plus influencer spend, by spend date.",
+    "marketing_pct": "Marketing / net revenue.",
+    "roas": "Net revenue / marketing (influencers split across channels by sales).",
+    "cm2_pct": "CM1 - marketing, / net revenue.",
+    "fixed_costs": "Salaries, rent and warehouse, tech, agency and admin from the monthly cost file, pro-rated by day.",
+    "ebitda": "CM2 in rupees - fixed costs.",
+    "ebitda_pct": "EBITDA / net revenue.",
+    "customers": "Distinct website customers with a paid order in the period (marketplaces do not share shoppers).",
+    "new_customers": "Website customers whose first paid order ever falls in the period.",
+    "returning_customers": "Website customers in the period who had ordered before it.",
+    "repeat_order_pct": "Website orders placed by customers who had ordered before / all website orders.",
+    "orders_per_customer": "Website orders / website customers in the period.",
+    "revenue_per_customer": "Website net revenue / website customers in the period.",
+    "sessions": "Website sessions from web analytics (GA4).",
+    "view_to_cart_pct": "Add-to-carts / product views (GA4).",
+    "checkout_to_order_pct": "Paid website orders / checkouts started (GA4 + billing).",
+    "conversion_pct": "Paid website orders / sessions x 100.",
+    "avg_dispatch_hours": "Average hours from website order to dispatch, orders dispatched in the period.",
+    "over_sla_pct": "Share of dispatched website orders slower than the dispatch promise (a business rule).",
+    "cancel_rate_pct": "Cancelled website orders / website orders placed.",
+    "rto_rate_pct": "Website orders returned to origin (undelivered) / website orders placed.",
+    "tickets": "Customer tickets created in the period.",
+    "first_reply_hours": "Average hours from ticket creation to the first reply.",
+}
+DEFINITIONS.update({            # positions as they stand on the latest data day
+    "paid_not_dispatched": "Paid website orders that are missing in the warehouse or still PENDING there, older than the "
+                           "stuck-order rule (days).",
+    "paid_not_dispatched_value": "Value (ex-GST) of the paid orders not dispatched.",
+    "dispatched_not_billed": "Orders the warehouse shipped that have no invoice in billing.",
+    "ongoing_stockouts": "Products with zero stock in the warehouse's end-of-day count for 2+ days, still out today.",
+    "overdue_pos": "Purchase orders past their promised date and not fully received.",
+    "aged_stock_value": "Stock at cost whose days of cover exceed the category's markdown threshold.",
+    "expiry_value_at_risk": "Stock at cost that will not sell before it expires at the current sales rate.",
+    "slow_mover_stock_value": "Stock at cost on products with more days of cover than the slow-mover rule.",
+    "open_tickets": "Customer tickets not closed.",
+    "tickets_over_sla": "Open or answered tickets whose first reply came later than the reply promise.",
+})
+for _ch, _lab in {"website": "Website", "amazon": "Amazon", "nykaa": "Nykaa", "flipkart": "Flipkart",
+                  "quick_commerce": "Quick commerce"}.items():
+    DEFINITIONS[f"share_{_ch}"] = f"{_lab} net revenue / net revenue of all channels."
+    DEFINITIONS[f"cm2_{_ch}"] = (f"{_lab}: gross margin - its commission, shipping, gateway and packaging - its own ads, "
+                                 "/ its net revenue.")
+OWNER = {"Sales": "chief_of_staff", "Profit (P&L)": "revenue_assurance", "Channels": "revenue_assurance",
+         "Customers": "chief_of_staff", "Website": "chief_of_staff", "Operations": "revenue_assurance"}
+OWNER_OVERRIDE = {"discount_pct": "margin_control", "gross_margin_pct": "margin_control", "gross_margin": "margin_control",
+                  "tickets": "customer_care", "first_reply_hours": "customer_care"}
 
 
 # ------------------------------------------------------------------------------------------------ periods
@@ -226,12 +291,27 @@ NOW = ["open_decisions", "high_findings", "rupees_at_stake", "paid_not_dispatche
        "aged_stock_value", "expiry_value_at_risk", "slow_mover_stock_value", "open_tickets", "tickets_over_sla"]
 
 
+def _now_owner(name: str) -> str:
+    """The specialist agent whose dashboard carries this KPI (not the Chief of staff, who sees everything)."""
+    try:
+        from ..platform.catalog import load_templates
+        for t in load_templates().values():
+            if t.id != "chief_of_staff" and name in (t.kpis or []):
+                return t.id
+    except Exception:
+        pass
+    return "chief_of_staff"
+
+
 def catalogue() -> list[Metric]:
+    from dataclasses import replace
     from ..platform.registry import KPIS, load_plugins
     load_plugins()
-    now = [Metric(n, GROUPS[-1], KPIS.get(n).label, KPIS.get(n).unit, KPIS.get(n).better, None, "now")
-           for n in NOW if n in KPIS.names()]
-    return _period_metrics() + now
+    period = [replace(m, definition=DEFINITIONS.get(m.name, ""), owner=OWNER_OVERRIDE.get(m.name, OWNER.get(m.group, "")))
+              for m in _period_metrics()]
+    now = [Metric(n, GROUPS[-1], KPIS.get(n).label, KPIS.get(n).unit, KPIS.get(n).better, None, "now",
+                  DEFINITIONS.get(n) or KPIS.get(n).description, _now_owner(n)) for n in NOW if n in KPIS.names()]
+    return period + now
 
 
 def by_name() -> dict[str, Metric]:

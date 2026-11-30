@@ -77,7 +77,42 @@ def register(conn) -> pd.DataFrame:
         s = last.get(label)
         rows.append(dict(kind="definition", name=label, key="", value="", meaning=meaning, default=where,
                          signed_off=f"{s['signed_by']} on {s['signed_at'][:10]}" if s is not None else "not signed off"))
+    for m in _kpis():                      # every KPI on the Business page, with the definition the agents use
+        name, sig = KPI_PREFIX + m.label, _sig(m.definition)
+        s = last.get(name)
+        rows.append(dict(kind="kpi", name=name, key=m.name, value="", meaning=m.definition, default=m.group,
+                         group=m.group, owner=m.owner, sig=sig,
+                         signed_off=(f"{s['signed_by']} on {s['signed_at'][:10]}" + ("" if s["value"] == sig
+                                     else " (definition changed since)")) if s is not None else "not signed off"))
     return pd.DataFrame(rows)
+
+
+KPI_PREFIX = "KPI: "
+
+
+def _sig(text: str) -> str:
+    import hashlib
+    return "def:" + hashlib.sha1(text.encode()).hexdigest()[:10]
+
+
+def _kpis():
+    from ..metrics.scorecard import catalogue
+    return catalogue()
+
+
+def kpi_approvals(conn) -> dict[str, str]:
+    """KPI name -> 'Name on date' when the client signed off its current definition, else ''."""
+    reg = register(conn)
+    k = reg[reg["kind"] == "kpi"]
+    return {r["key"]: (r["signed_off"] if r["signed_off"] != "not signed off" and "changed since" not in r["signed_off"]
+                       else "") for _, r in k.iterrows()}
+
+
+def sign_off_many(conn, names: list[str], signed_by: str, note: str = "") -> int:
+    """Sign off several at once (e.g. every KPI in a group)."""
+    for n in names:
+        sign_off(conn, n, signed_by, note)
+    return len(names)
 
 
 def sign_off(conn, name: str, signed_by: str, note: str = "") -> None:
@@ -87,8 +122,9 @@ def sign_off(conn, name: str, signed_by: str, note: str = "") -> None:
     row = reg[reg["name"] == name]
     if row.empty:
         raise ValueError(f"unknown definition '{name}'")
+    value = row["sig"].iloc[0] if row["kind"].iloc[0] == "kpi" else row["value"].iloc[0]
     conn.execute("insert into definition_signoffs values (?,?,?,?,?)",
-                 (name, row["value"].iloc[0], signed_by.strip(), datetime.now().isoformat(timespec="seconds"), note))
+                 (name, value, signed_by.strip(), datetime.now().isoformat(timespec="seconds"), note))
     conn.commit()
 
 

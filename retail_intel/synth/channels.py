@@ -180,6 +180,51 @@ def generate_channels(out_dir: str | Path, truth_dir: str | Path, start: date, e
     return out
 
 
+FLIPKART_LATE_DAYS = 2
+
+
+def extend_refunds(src: Path, days: list[date], seed: int = 2913) -> int:
+    """Refunds that land on the new days, for sales 7-14 days earlier (website and channels), at the usual rates."""
+    rng = np.random.default_rng(seed)
+    b = pd.read_csv(src / "billing/billing_invoices.csv", dtype=str, keep_default_na=False)
+    r = pd.read_csv(src / "billing/billing_refunds.csv", dtype=str, keep_default_na=False)
+    if "channel" not in b.columns:
+        b["channel"] = "website"
+    b["channel"] = b["channel"].replace("", "website")
+    b["d"] = b["invoice_ts"].str[:10]
+    paid = b[b["status"] == "paid"]
+    done = set(zip(r["order_ref"], r["sku_code"]))
+    first_new = days[0].isoformat()
+    site = paid[paid["channel"] == "website"]
+    past = site[(site["d"] < first_new) & (site["d"] >= (days[0] - timedelta(days=90)).isoformat())]
+    refunded = sum(1 for k in zip(past["order_ref"], past["sku_code"]) if k in done)
+    p_site = refunded / max(len(past), 1) / 7                     # each line can be refunded on one of 7 days
+    reasons = r["reason"].tolist() or ["other"]
+    ret = {k: v[6] for k, v in CHANNELS.items()}
+    out, n = [], 0
+    for d in days:
+        lo, hi = (d - timedelta(days=14)).isoformat(), (d - timedelta(days=7)).isoformat()
+        cand = paid[(paid["d"] >= lo) & (paid["d"] <= hi)]
+        for x in cand.itertuples():
+            if (x.order_ref, x.sku_code) in done:
+                continue
+            q = int(float(x.qty))
+            if x.channel == "website":
+                k = q if rng.random() < p_site else 0
+            else:
+                k = int(rng.binomial(q, ret.get(x.channel, .05) / 7))
+            if not k:
+                continue
+            n += 1
+            done.add((x.order_ref, x.sku_code))
+            out.append(dict(refund_id=f"RF-X-{d:%m%d}-{n:05d}", order_ref=x.order_ref, sku_code=x.sku_code, qty=k,
+                            refund_amt=round(float(x.total_amt) * k / q, 2), reason=reasons[int(rng.integers(len(reasons)))],
+                            refund_date=d.isoformat()))
+    if out:
+        pd.concat([r, pd.DataFrame(out).astype(str)], ignore_index=True).to_csv(src / "billing/billing_refunds.csv", index=False)
+    return len(out)
+
+
 def extend_channels(src: Path, days: list[date], seed: int = 2912) -> int:
     """New channel days for the extension: same model, own seed. Ad spend copies the same weekday a week before."""
     b = pd.read_csv(src / "billing/billing_invoices.csv", dtype=str, keep_default_na=False)
@@ -188,11 +233,11 @@ def extend_channels(src: Path, days: list[date], seed: int = 2912) -> int:
     rng = np.random.default_rng(seed)
     prods, rank = _products(src)
     first = date.fromisoformat(b["invoice_ts"].str[:10].min())
-    bill, refunds = channel_rows(prods, days, first, _out_of_stock(src), rng, rank)
+    bill, _ = channel_rows(prods, days, first, _out_of_stock(src), rng, rank)
+    # PLANTED: the Flipkart settlement report arrives two days late, so its last two days are not in the data yet
+    cut = (days[-1] - timedelta(days=FLIPKART_LATE_DAYS)).isoformat()
+    bill = [x for x in bill if not (x["channel"] == "flipkart" and x["invoice_ts"][:10] > cut)]
     pd.concat([b, pd.DataFrame(bill).astype(str)], ignore_index=True).to_csv(src / "billing/billing_invoices.csv", index=False)
-    r = pd.read_csv(src / "billing/billing_refunds.csv", dtype=str, keep_default_na=False)
-    refunds = [x for x in refunds if x["refund_date"] <= days[-1].isoformat()]
-    pd.concat([r, pd.DataFrame(refunds).astype(str)], ignore_index=True).to_csv(src / "billing/billing_refunds.csv", index=False)
     ap = src / "marketing/ad_spend_daily.csv"
     if ap.exists():
         a = pd.read_csv(ap, dtype=str, keep_default_na=False)

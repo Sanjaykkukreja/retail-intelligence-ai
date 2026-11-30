@@ -361,6 +361,8 @@ def page_control_tower():
     st.markdown(HOME_CSS, unsafe_allow_html=True)
     page_header("Today", f"Data through {S.today}.", eyebrow=S.client.name)
 
+    data_health_banner("today")
+
     # 1. the owner's numbers
     head_l, head_r = st.columns([3, 1.2])
     head_l.markdown('<div class="ri-label">Your numbers</div>', unsafe_allow_html=True)
@@ -379,19 +381,37 @@ def page_control_tower():
         if col.button(q, key=f"fu_{q}", width="stretch"):
             go("Ask an agent", ask_agent=agent if agent in S.by_id else S.client.default_agent, ask_prefill=q)
 
-    # 3. what needs you: open issues (critical first) and reminders that are due
-    from retail_intel.platform import issues
+    # 3. decide this week: open issues as ranked decisions with their profit and cash effect; then reminders due
+    from retail_intel.platform import decide, issues
     allis = issues.list_issues(S.conn, S.agents)
-    need = allis[(allis["status"] == "open") | allis["reminder_due"].astype(bool)] if len(allis) else allis
-    st.subheader("Needs you")
-    total = float(need.loc[need["status"] == "open", "impact_inr"].fillna(0).sum()) if len(need) else 0.0
-    n_due = int(need["reminder_due"].astype(bool).sum()) if len(need) else 0
-    st.caption((f"{int((need['status'] == 'open').sum())} open issues · about {home.fmt_inr(total)} at stake"
-                + (f" · {n_due} reminder(s) due" if n_due else "")) if len(need) else "Nothing needs you. You are up to date.")
-    issue_rows(need, "ny_", limit=4)
-    if len(need) > 4 and st.button(f"See all {len(need)}", key="ny_all"):
-        st.session_state.pop("issue", None)
-        go("Decisions", iss_view="Open", iss_role="All roles")
+    st.subheader("Decide this week")
+    dw = decide.this_week(S.conn, S.agents, 0)
+    if dw.empty:
+        st.caption("Nothing needs a decision. You are up to date.")
+    else:
+        sized = dw.dropna(subset=["profit"])
+        st.caption(f"{len(dw)} open decisions, biggest profit first. Effect over the next 30 days if you act now: "
+                   f"about {home.fmt_inr(float(sized['profit'].clip(lower=0).sum()))} of profit across the list. "
+                   "Cash below zero means the decision uses cash (stock to buy).")
+        for _, r in dw.head(5).iterrows():
+            with st.container(border=True):
+                tag = ":red-background[**Critical**] " if r["critical"] else ""
+                prof = (f":green[**+{fmt_value(r['profit'], 'inr')} profit**]" if r["profit"] and r["profit"] > 0
+                        else "profit about neutral" if r["profit"] == 0 else "not sized")
+                cash = ("" if r["cash"] is None or pd.isna(r["cash"]) or r["cash"] == 0 else
+                        f" · :green[+{fmt_value(r['cash'], 'inr')} cash]" if r["cash"] > 0
+                        else f" · :orange[{fmt_value(r['cash'], 'inr')} cash]")
+                st.markdown(f"{tag}**{int(r['rank'])}** · {r['owner_name']} · {prof}{cash}")
+                if st.button(r["decision"], key=f"dw_{r['key']}", type="tertiary", icon=":material/chevron_right:"):
+                    open_issue(r["key"])
+                st.caption(f"{r['title']}  \nHow it is sized: {r['how']}")
+        if len(dw) > 5 and st.button(f"See all {len(dw)} decisions", key="ny_all"):
+            st.session_state.pop("issue", None)
+            go("Decisions", iss_view="Open", iss_role="All roles")
+    due = allis[allis["reminder_due"].astype(bool)] if len(allis) else allis
+    if len(due):
+        st.markdown(f"**Reminders due ({len(due)})**")
+        issue_rows(due, "ny_", limit=4)
 
     # 4. looking ahead
     ah = home.ahead(S.conn, S.client, rev)
@@ -738,6 +758,16 @@ def issue_detail(key: str):
                    + (f"check back on {_when(i['reminder_on'])}" if i["reminder_on"] else "no reminder"))
     elif i["status"] == "closed":
         st.caption(f"Closed: {i['next_step']}")
+    if i["status"] == "open":                           # what acting on it is worth (Decide this week)
+        from retail_intel.platform import decide
+        try:
+            e = decide.effect(S.conn, dict(i), decide._gm(S.conn))
+        except Exception:
+            e = None
+        if e and e.get("profit") is not None:
+            st.info(f"**{e['decision']}** · over the next 30 days: about {fmt_value(e['profit'], 'inr')} of profit"
+                    + (f", {fmt_value(e['cash'], 'inr')} of cash" if e.get("cash") else "") + f".  \n{e['how']}",
+                    icon=":material/trending_up:")
 
     # the data: now, and over time
     with st.container(border=True):
@@ -1017,7 +1047,7 @@ def _scorecard_editor(choice: dict):
             sc.set_choice(S.conn, None, user=who()); S.persist(); st.session_state.pop("sc_editor", None); st.rerun()
 
 
-def _scorecard_tables(df: pd.DataFrame):
+def _scorecard_tables(df: pd.DataFrame, with_defs: bool = False):
     """The KPIs in their groups: this period, the one before, the change (green when it moved the right way)."""
     from retail_intel.metrics import scorecard as sc
     colour = {"good": "color:#1F7A4D;font-weight:600", "bad": "color:#B42318;font-weight:600", "": ""}
@@ -1027,13 +1057,34 @@ def _scorecard_tables(df: pd.DataFrame):
             continue
         st.markdown(f"**{g}**" + ("  \n<span style='color:#6B6A65;font-size:.85rem'>As things stand today, whatever "
                                   "the period</span>" if g == "Right now" else ""), unsafe_allow_html=True)
-        show = part[["kpi", "this_period", "previous_period", "change", "tone"]].reset_index(drop=True)
+        cols = ["kpi", "this_period", "previous_period", "change", "agreed"] + (["definition"] if with_defs else []) + ["tone"]
+        show = part[cols].reset_index(drop=True)
         tones = show.pop("tone")
         sty = show.style.apply(lambda col: [colour[t] for t in tones] if col.name == "change" else [""] * len(col))
         st.dataframe(sty, hide_index=True, height=35 * (len(show) + 1) + 3,
                      column_config={"kpi": st.column_config.TextColumn("KPI", width="large"),
                                     "this_period": "This period", "previous_period": "Previous period",
-                                    "change": "Change"})
+                                    "change": "Change", "agreed": st.column_config.TextColumn(
+                                        "Definition agreed", help="Signed off by the client (Agents and data, Definitions)"),
+                                    "definition": st.column_config.TextColumn("Definition", width="large")})
+
+
+def data_health_banner(where: str):
+    """While a feed is late, stale, partial or changed, say so above the numbers that use it."""
+    from retail_intel.platform import data_health
+    try:
+        w = data_health.warnings(S.conn)
+    except Exception:
+        return
+    if not w:
+        return
+    with st.container(border=True):
+        st.markdown(":orange-background[**Data health**] " + (w[0] if len(w) == 1 else f"{len(w)} feeds need a look:"))
+        if len(w) > 1:
+            st.markdown("\n".join(f"- {x}" for x in w))
+        if st.button("Details: Agents and data, Data health tab", key=f"dh_go_{where}", type="tertiary",
+                     icon=":material/chevron_right:"):
+            go("Agents and data")
 
 
 def page_business():
@@ -1041,6 +1092,7 @@ def page_business():
     st.markdown(HOME_CSS, unsafe_allow_html=True)
     page_header("Business", "Every number that runs the business: pick a period, see it against the period before, "
                 "and open the detail below.")
+    data_health_banner("biz")
     pick = st.segmented_control("Period", sc.PERIODS, default="Last 28 days", key="biz_period") or "Last 28 days"
     start, end, ps, pe = sc.periods(S.today)[pick]
     choice = sc.get_choice(S.conn, who())
@@ -1072,7 +1124,12 @@ def page_business():
     if rows.empty:
         st.info("No KPIs chosen. Use Add or remove KPIs.")
     else:
-        _scorecard_tables(rows)
+        from retail_intel.platform.definitions import kpi_approvals
+        from retail_intel.metrics.scorecard import by_name
+        appr, cat_ = kpi_approvals(S.conn), by_name()
+        rows = rows.assign(agreed=rows["name"].map(lambda k: "✓ " + appr[k].split(" on ")[0] if appr.get(k) else "not yet"),
+                           definition=rows["name"].map(lambda k: cat_[k].definition if k in cat_ else ""))
+        _scorecard_tables(rows, st.toggle("Show definitions", key="sc_defs"))
         hidden = len(sc.catalogue()) - len(choice["rows"])
         st.caption("Percentages change in points (pts); amounts and counts in %. Customer and website numbers are the "
                    "website's only." + (f" {hidden} KPIs hidden: Add or remove KPIs to bring them back." if hidden else ""))
@@ -1318,7 +1375,25 @@ def page_setup():
         st.caption("Rules are yours to set; definitions are built into the tested code and change only with a test. "
                    "Sign each one off so everyone knows who agreed it.")
         reg = register(S.conn)
-        table(reg[["kind", "name", "value", "meaning", "signed_off"]])
+        kpis = reg[reg["kind"] == "kpi"]
+        agreed = int((~kpis["signed_off"].str.startswith("not") & ~kpis["signed_off"].str.contains("changed since")).sum())
+        st.markdown(f"**KPIs: {agreed} of {len(kpis)} definitions agreed.** The Business page, the tiles and the agents "
+                    "all use these definitions; until one is signed off, agents say so when they quote it.")
+        kind = st.segmented_control("Show", ["KPIs", "Rules", "Other definitions"], default="KPIs", key="def_kind") or "KPIs"
+        part = reg[reg["kind"] == {"KPIs": "kpi", "Rules": "rule", "Other definitions": "definition"}[kind]]
+        if kind == "KPIs":
+            show = part.assign(owner=part["owner"].map(lambda a: S.by_id[a].name if a in S.by_id else a))
+            table(show[["group", "name", "meaning", "owner", "signed_off"]].rename(columns={"meaning": "definition"}))
+        else:
+            table(part[["name", "value", "meaning", "signed_off"]])
+        if kind == "KPIs":
+            with st.container(border=True):
+                card_title("Sign off a whole group", "Use this with the client's finance head in the pilot kick-off")
+                grp = st.selectbox("Group", list(dict.fromkeys(kpis["group"])), key="so_grp")
+                if st.button(f"Sign off all KPIs in {grp}", disabled=not allowed("edit_rules"), key="so_grp_btn"):
+                    from retail_intel.platform.definitions import sign_off_many
+                    n_ = sign_off_many(S.conn, list(kpis.loc[kpis["group"] == grp, "name"]), who())
+                    S.persist(); st.success(f"Signed off {n_} KPIs in {grp}."); st.rerun()
         c1, c2 = st.columns(2, gap="medium")
         with c1.container(border=True):
             card_title("Sign off")
@@ -1343,6 +1418,26 @@ def page_setup():
                 st.markdown("**Rule change history**")
                 table(ch)
     with tab_health:
+        from retail_intel.platform import data_health
+        dh = data_health.latest(S.conn)
+        sm = data_health.summary(S.conn)
+        st.caption("Checked after every data load: is each feed up to date, complete and the shape we expect? "
+                   "Late or partial feeds make recent totals look lower than they are.")
+        c = st.columns(3)
+        c[0].metric("Feeds up to date", f"{sm['up_to_date']} of {sm['feeds'] - sm['not_connected']}")
+        c[1].metric("Need a look", sm["problems"])
+        c[2].metric("Not connected", sm["not_connected"])
+        if len(dh):
+            tone = {"good": "color:#1F7A4D;font-weight:600", "warn": "color:#B45309;font-weight:600",
+                    "bad": "color:#B42318;font-weight:600", "": "color:#6B6A65"}
+            show = dh[["feed", "status", "data_through", "days_behind", "last_day_rows", "normal_rows", "note"]].copy()
+            tones = show["status"].map(lambda x: data_health.TONE.get(x, ""))
+            sty = show.style.apply(lambda col: [tone[t] for t in tones] if col.name == "status" else [""] * len(col))
+            st.dataframe(sty.format(precision=0, na_rep=""), hide_index=True, height=35 * (len(show) + 1) + 3,
+                         column_config={"feed": "Feed", "status": "Status", "data_through": "Data through",
+                                        "days_behind": "Days behind", "last_day_rows": "Rows, last day",
+                                        "normal_rows": "Rows, usual day", "note": st.column_config.TextColumn("What it means", width="large")})
+        st.markdown("**Data checks at load**")
         table(db.read(S.conn, "select check_name, severity, issue_count, detail from dq_issue order by severity"))
         rq = db.read(S.conn, "select * from sku_map where status <> 'accepted'")
         if rq.empty:
