@@ -36,23 +36,27 @@ def _browser(action: str, key: str, value: str = "", days: int = 0, nonce: str =
         if _STORE is None:
             _STORE = components.declare_component("browser_store", path=str(Path(__file__).parent / "components" / "browser_store"))
         r = _STORE(action=action, name=COOKIE, value=value, days=days, nonce=nonce, key=key, default=None)
-    except Exception:
-        return None
+    except Exception:                                   # no browser storage here: answer "nothing remembered" now,
+        return dict(action=action, nonce=nonce, value="", ok=False)   # so the sign-in page never waits for it
     return r if isinstance(r, dict) and r.get("action") == action else None
 
 
-def _cookie() -> str | None:
+def _cookie() -> tuple[bool, str | None]:
     """The remembered-browser token: from the browser's own storage; else from the request's cookies (works when the
-    app runs on our own server, not on Community Cloud)."""
+    app runs on our own server, not on Community Cloud). Returns (known, token): known is False while the browser
+    has not answered yet (the first run after the page loads), so the caller can wait instead of showing the form."""
     n = str(st.session_state.get("_get_n", 0))          # a new key after sign-out, so an old answer is never reused
     r = _browser("get", "bs_get" + n, nonce=n)
-    if r and r.get("nonce") == n and r.get("value"):
-        return r["value"]
+    answered = bool(r and r.get("nonce") == n)
+    if answered and r.get("value"):
+        return True, r["value"]
     try:
         v = st.context.cookies.get(COOKIE)
-        return v if isinstance(v, str) and v else None
+        if isinstance(v, str) and v:
+            return True, v
     except Exception:
-        return None
+        pass
+    return answered, None
 
 
 def _write_cookie(value: str, days: int) -> None:
@@ -96,7 +100,16 @@ def _accounts(conn, company: str, persist=None) -> dict:
     if st.session_state.get("_user"):
         return dict(st.session_state["_user"])
     if not st.session_state.get("_clear_cookie"):
-        tok = _cookie()
+        known, tok = _cookie()
+        if not known and not st.session_state.get("_skip_wait"):
+            # The browser has not said yet whether it remembers you (it answers a moment after the page loads).
+            # Wait for that answer here instead of flashing the sign-in form and then jumping past it.
+            _door("Signing you in...", "Checking whether this browser remembers you.")
+            _, mid, _ = st.columns([1, 1.4, 1])
+            if mid.button("Sign in with a password instead", type="tertiary", width="stretch", key="gate_skip"):
+                st.session_state["_skip_wait"] = True
+                st.rerun()
+            st.stop()
         u = access.session_user(conn, tok)                             # a browser that was told to remember
         if u and not u["must_change"]:
             st.session_state["_user"] = {k: u[k] for k in ("email", "name", "role")}

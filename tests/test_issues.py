@@ -173,3 +173,25 @@ def test_closing_twice_is_refused_and_a_reminder_brings_a_closed_issue_back(env)
     issues.remind(conn, "wl:aged_stock_markdowns", "2099-01-01", "asha@brand.in")
     r = _row(conn, agents, "wl:aged_stock_markdowns")
     assert r["status"] == "actioned" and r["reminder_on"] == "2099-01-01"
+
+
+def test_every_issue_gets_a_short_number_that_never_changes(env):
+    conn, client, agents = env
+    df = issues.list_issues(conn, agents)
+    nums = df.set_index("key")["num"]
+    assert nums.notna().all() and nums.is_unique and set(nums) == set(range(1, len(df) + 1))
+    oldest = df.sort_values(["first_seen", "key"]).iloc[0]
+    assert oldest["num"] == 1                                             # numbered oldest first
+    assert issues.prefix_of(client) == "GB" and issues.ref(12, "GB") == "GB-12" and issues.ref(None, "GB") == ""
+    key = "paid_not_dispatched:all"
+    n = int(nums[key])
+    issues.close(conn, key, "dispatched", "asha@brand.in")                # closing and reopening keeps the number
+    issues.reopen(conn, key, "asha@brand.in", "back again")
+    assert int(_row(conn, agents, key)["num"]) == n
+    for text in (f"GB-{n}", f"gb {n}", f"#{n}", str(n)):
+        assert issues.key_for_ref(conn, text) == key
+    assert issues.key_for_ref(conn, "GB-9999") is None and issues.key_for_ref(conn, "stuck") is None
+    out = issues.send_to_person(conn, client, key, "ramesh@glowbasket.in", "Ramesh", "Please look.", "a", agents,
+                                mailer=ae.Mailer())
+    assert f"GB-{n} · " in ae.get(conn, out["id"])["subject"]            # the email subject carries it
+    assert "issue_numbers" in STATE_TABLES                               # survives restarts like the rest

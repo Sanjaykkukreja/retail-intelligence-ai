@@ -125,6 +125,7 @@ class ClientConfig:
     calendar: list = field(default_factory=list)              # festive and sale periods (for fair comparisons)
     schedule: dict = field(default_factory=dict)              # when the agents run on their own (editable in the app)
     pnl: dict = field(default_factory=dict)                   # channel rate card for the P&L ([pnl.channels.amazon] ...)
+    ref_prefix: str = ""                                      # issue numbers read GB-12 (default: first letters of id)
 
     def events(self) -> list[tuple[str, str, str, str]]:
         return [(e["name"], str(e["start"]), str(e["end"]), e.get("kind", "festive")) for e in self.calendar]

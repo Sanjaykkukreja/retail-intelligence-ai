@@ -77,6 +77,7 @@ def ensure(conn) -> None:
                     impact_inr real, primary key (key, date))""")
     conn.execute("""create table if not exists issue_items (key text, item text, first_seen text, last_seen text,
                     primary key (key, item))""")
+    conn.execute("create table if not exists issue_numbers (key text primary key, num integer, created_at text)")
     conn.commit()
 
 
@@ -158,6 +159,45 @@ def backfill_links(conn) -> int:
         n += 1
     conn.commit()
     return n
+
+
+# ------------------------------------------------------------------------------------------------ numbers
+def ref(num, prefix: str = "") -> str:
+    """The short reference people use for an issue in emails and conversations: GB-12."""
+    if num is None or (isinstance(num, float) and pd.isna(num)):
+        return ""
+    return f"{prefix}-{int(num)}" if prefix else f"#{int(num)}"
+
+
+def prefix_of(client) -> str:
+    """The client's issue prefix: ref_prefix in its settings, else the first two letters of its id."""
+    p = (getattr(client, "ref_prefix", "") or "").strip().upper()
+    return p or "".join(c for c in str(getattr(client, "id", "") or "") if c.isalnum())[:2].upper()
+
+
+def _numbers(conn, keys_first_seen: list[tuple[str, str]]) -> dict:
+    """Give every issue a number the first time it is listed, oldest first. A number never changes and is never
+    reused, so an email or a note that says GB-12 always means the same issue, even after it closes and reopens."""
+    have = {k: int(n) for k, n in conn.execute("select key, num from issue_numbers") if n is not None}
+    new = sorted({k: s for k, s in keys_first_seen if k not in have}.items(), key=lambda x: (x[1] or "9999", x[0]))
+    if new:
+        nxt = max(have.values(), default=0) + 1
+        for k, _ in new:
+            conn.execute("insert into issue_numbers (key, num, created_at) values (?,?,?)", (k, nxt, _now()))
+            have[k] = nxt
+            nxt += 1
+        conn.commit()
+    return have
+
+
+def key_for_ref(conn, text: str) -> str | None:
+    """The issue a reference points to ("GB-12", "gb 12", "#12", "12"), or None."""
+    ensure(conn)
+    m = re.search(r"(\d+)\s*$", (text or "").strip())
+    if not m:
+        return None
+    r = conn.execute("select key from issue_numbers where num = ?", (int(m.group(1)),)).fetchone()
+    return r[0] if r else None
 
 
 # ------------------------------------------------------------------------------------------------ the list
@@ -273,7 +313,10 @@ def list_issues(conn, agents, include_closed: bool = True) -> pd.DataFrame:
                          actioned_items=float(st["actioned_items"]) if st is not None and pd.notna(st.get("actioned_items")) else None,
                          last_action=st["last_action"] if st is not None and isinstance(st.get("last_action"), str) else "",
                          rec_id=int(r["id"]) if r is not None else None, source="finding" if r is not None else "routine"))
-    cols = ["key", "title", "type", "owner", "owner_name", "severity", "impact_inr", "status", "reminder_on",
+    nums = _numbers(conn, [(r["key"], r["first_seen"]) for r in rows])
+    for r in rows:
+        r["num"] = nums.get(r["key"])
+    cols = ["key", "num", "title", "type", "owner", "owner_name", "severity", "impact_inr", "status", "reminder_on",
             "reminder_due", "next_step", "prepared", "first_seen", "detected_now", "latest_items", "latest_date",
             "actioned_items", "last_action", "rec_id", "source", "new_last_run", "cleared_last_run",
             "new_since_action", "still_from_before", "oldest_item"]
@@ -462,8 +505,10 @@ def send_to_person(conn, client, key: str, to_email: str, to_name: str, message:
         raise ValueError("enter a full email address")
     head = get(conn, key, agents)["issue"]
     rows = data_rows(conn, client, key) if attach else pd.DataFrame()
-    a = dict(to_name=to_name or to_email, to_email=to_email, subject=f"[{client.name}] {head['title']}",
-             body=message + f"\n\nIssue first seen {head['first_seen']}" +
+    rf = ref(head.get("num"), prefix_of(client))
+    a = dict(to_name=to_name or to_email, to_email=to_email,
+             subject=f"[{client.name}] " + (f"{rf} · " if rf else "") + head["title"],
+             body=message + f"\n\nIssue {rf + ', ' if rf else ''}first seen {head['first_seen']}" +
              (f"; {len(rows)} rows attached." if len(rows) else ".") + f"\nSent by {by} from Retail Intelligence.",
              attachment_name=f"{key.replace(':', '_')}.csv" if len(rows) else "",
              attachment_csv=to_csv(rows) if len(rows) else "")

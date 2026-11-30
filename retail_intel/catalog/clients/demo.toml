@@ -2,6 +2,7 @@
 # public repo (set CLIENT_CONFIG to its path, or paste it into Streamlit Secrets as CLIENT_CONFIG_TOML).
 id = "glowbasket"
 name = "GlowBasket (demo)"
+ref_prefix = "GB"
 connectors = ["csv_files"]
 enabled_agents = ["chief_of_staff", "replenishment", "margin_control", "revenue_assurance", "customer_care", "ap_three_way_match"]
 default_agent = "chief_of_staff"

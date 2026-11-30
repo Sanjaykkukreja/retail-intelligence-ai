@@ -683,6 +683,12 @@ def _when(d) -> str:
         return str(d or "")
 
 
+def _ref(num) -> str:
+    """The issue's short reference (GB-12): small and grey on screen, always in email subjects."""
+    from retail_intel.platform import issues
+    return issues.ref(num, issues.prefix_of(S.client))
+
+
 def issue_rows(df: pd.DataFrame, key_prefix: str, empty: str = "No issues here.", limit: int | None = None):
     """Issues as rows: tags (critical, bucket, reminder), owner, since when, rupees, title (tap), latest numbers."""
     if df.empty:
@@ -695,7 +701,9 @@ def issue_rows(df: pd.DataFrame, key_prefix: str, empty: str = "No issues here."
             tags.append(STATUS_BADGE.get(r["status"], r["status"]))
             if r.get("reminder_due"):
                 tags.append(":violet-background[**Reminder due**]")
-            meta = [r["owner_name"], f"since {_when(r['first_seen'])}" if r.get("first_seen") else "", imp and f"**{imp}**"]
+            rf = _ref(r.get("num"))
+            meta = [rf and f":gray[{rf}]", r["owner_name"], f"since {_when(r['first_seen'])}" if r.get("first_seen") else "",
+                    imp and f"**{imp}**"]
             st.markdown(" ".join(tags) + " · " + " · ".join(x for x in meta if x))
             if st.button(r["title"], key=f"{key_prefix}{r['key']}", type="tertiary", icon=":material/chevron_right:"):
                 open_issue(r["key"])
@@ -714,7 +722,8 @@ def issue_rows(df: pd.DataFrame, key_prefix: str, empty: str = "No issues here."
 
 def _ask_agent_on_issue(key: str, head: dict, agent_id: str, question: str):
     t = S.by_id[agent_id]
-    prompt = (f"About this open issue: {head['title']} (first seen {head['first_seen']}"
+    rf = _ref(head.get("num"))
+    prompt = (f"About this open issue{' ' + rf if rf else ''}: {head['title']} (first seen {head['first_seen']}"
               + (f", {int(head['latest_items'])} items now" if head.get("latest_items") is not None
                  and pd.notna(head.get("latest_items")) else "") + "). "
               + (question.strip() or "Look into it again: what is causing it, has it changed, and what should we do now?"))
@@ -765,7 +774,8 @@ def issue_detail(key: str):
     tags = ([":red-background[**Critical**]"] if i.get("critical") else []) + [STATUS_BADGE.get(i["status"], i["status"])]
     if i.get("reminder_due"):
         tags.append(":violet-background[**Reminder due**]")
-    st.markdown(" ".join(tags) + f" · **{i['owner_name']}** · since {_when(i['first_seen'])}" + (f" · **{imp}**" if imp else ""))
+    rf = _ref(i.get("num"))
+    st.markdown(" ".join(tags) + (f" · :gray[{rf}]" if rf else "") + f" · **{i['owner_name']}** · since {_when(i['first_seen'])}" + (f" · **{imp}**" if imp else ""))
     st.subheader(i["title"])
     if i["status"] == "actioned":
         st.caption(f"Last action: {i['last_action'] or '-'} · "
@@ -941,7 +951,14 @@ def page_decisions():
                                     format_func=lambda v: {"Open": f"Open ({n['open']})",
                                                            "Actioned": f"Actioned ({n['actioned']})",
                                                            "Closed": f"Closed ({n['closed']})"}[v]) or "Open"
-        c1, c2 = st.columns([1.4, 1.4])
+        c1, c2, c3 = st.columns([1.4, 1.4, 1])
+        go_to = c3.text_input("Go to issue", key="iss_goto", placeholder=_ref(1) or "#1")
+        if go_to.strip():
+            hit = issues.key_for_ref(S.conn, go_to)
+            if hit:
+                go("Decisions", issue=hit, iss_goto="")       # clears the box for when you come back
+            else:
+                c3.caption(f"No issue {go_to.strip()}.")
         roles = ["All roles"] + [a.id for a in S.agents if "*" not in a.finding_types]
         if st.session_state.get("iss_role") not in roles:
             st.session_state["iss_role"] = "All roles"          # the chief of staff answers for all roles
