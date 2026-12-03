@@ -1437,6 +1437,15 @@ def page_setup():
                              ("switched off" if rd["ready"] else rd["reason"]), autonomy=t.autonomy_label,
                              judged_on=t.north_star or "-", problems="; ".join(validate(t)) or "-"))
         table(pd.DataFrame(rows))
+        with st.expander("How each agent is instructed (its constitution)"):
+            from retail_intel.agent.lessons import active as _active
+            from retail_intel.agent.prompts import build_system
+            pick = st.selectbox("Agent", list(S.by_id), key="cons_agent", format_func=lambda x: S.by_id[x].name)
+            st.caption("Identity, goal and decisions come from the agent's own file; the working rules, answer format, "
+                       "what to do when something is not found or not its job, and the examples are the same for every "
+                       "agent. At each question the app adds the evidence, what the owner told us, the business rules, "
+                       f"data health and the lessons from corrections ({len(_active(S.conn))} in use now).")
+            st.code(build_system(S.by_id[pick]), language=None, wrap_lines=True)
         st.markdown("**Data contract: which data each agent needs**")
         streams = load_streams()
         table(pd.DataFrame([{"data": s.label, "connected": "yes" if k in have else "no",

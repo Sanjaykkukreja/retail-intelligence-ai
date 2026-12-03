@@ -110,3 +110,16 @@ def test_learning_tab_runs(ldb, world):
     assert out[0]["res"] == "ran" and "Mark built" in out[0]["buttons"]
     assert out[1]["res"] in ("ran", "stopped")
     assert db.connect(ldb).execute("select build_status from agent_lessons").fetchone()[0] == "built"
+
+
+def test_every_agent_has_a_full_constitution():
+    """Identity, instructions, examples, fallbacks: in every agent's instructions."""
+    from retail_intel.agent.prompts import build_system
+    for t in load_templates().values():
+        s = build_system(t)
+        assert f"You are the {t.name} agent" in s and t.goal in s
+        for part in ("HOW TO WORK", "ANSWER FORMAT", "WHEN SOMETHING IS NOT FOUND OR NOT YOURS", "HARD RULES", "EXAMPLES",
+                     "outside what you cover", "closest"):
+            assert part in s, (t.id, part)
+        ex = s[s.index("EXAMPLES"):s.index("WHAT WE ALREADY KNOW")]
+        assert "Rs X" in ex and not any(ch.isdigit() and ex[i - 3:i] == "Rs " for i, ch in enumerate(ex))  # no real rupees
