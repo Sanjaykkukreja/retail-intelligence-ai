@@ -1,8 +1,11 @@
 import json
+import os
 import shutil
 from pathlib import Path
 
 import pytest
+
+os.environ.setdefault("RI_DEMO_BUNDLE_URL", "")   # tests never download the ready-built demo (test_bundle.py opts in)
 
 from retail_intel import db
 from retail_intel.pipeline import run_pipeline

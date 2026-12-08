@@ -22,16 +22,78 @@ def is_current_scale(src: str | Path) -> bool:
     if not p.exists():
         return False
     with p.open() as f:
-        return "channel" in f.readline().split(",")
+        return "channel" in f.readline().strip().split(",")
 
 
-def rebuild_data(src: str | Path, truth: str | Path, db_path: str | Path) -> dict:
-    """Throw away the demo files and build them again, then load them. About two minutes."""
+# A ready-built copy of the demo (files + database, synthetic data only) kept on the repo's `demo-data` branch.
+# Downloading it takes seconds; building from scratch takes minutes and more memory than Streamlit's free machines
+# like, which is why the app used to hang on waking. Rebuild and re-upload it whenever the demo generator changes
+# (docs/15_fast_wake.md), and update the fingerprint below. RI_DEMO_BUNDLE_URL="" turns the download off.
+BUNDLE_URL = ("https://raw.githubusercontent.com/Sanjaykkukreja/retail-intelligence-ai/"
+              "demo-data/demo_bundle.tar.xz")
+BUNDLE_SHA256 = "9780217c26c639549e9cad701cbeb99ae5ead456d7b797cce52f1ef63d8a5861"
+_BUNDLE_PARTS = ("source", "truth", "glowbasket.db")
+
+
+def fetch_bundle(data_dir: str | Path, with_db: bool = True, timeout: int = 60) -> str:
+    """Put the ready-built demo into data_dir: the source and truth files, and (with_db) the database.
+    Returns "" when done, else why not (the caller then builds from scratch). Nothing is replaced unless the
+    whole download arrived intact (fingerprint checked)."""
+    import hashlib
+    import os
+    import tarfile
+    import tempfile
+    import urllib.request
+    url = os.environ.get("RI_DEMO_BUNDLE_URL", BUNDLE_URL)
+    if not url:
+        return "turned off"
+    data_dir = Path(data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="bundle_", dir=data_dir))
+    try:
+        archive = tmp / "bundle.tar.xz"
+        h = hashlib.sha256()
+        with urllib.request.urlopen(url, timeout=timeout) as r, archive.open("wb") as f:
+            for chunk in iter(lambda: r.read(1 << 20), b""):
+                h.update(chunk)
+                f.write(chunk)
+        if url == BUNDLE_URL and h.hexdigest() != BUNDLE_SHA256:
+            return "the download did not match the expected copy"
+        out = tmp / "x"
+        with tarfile.open(archive, "r:xz") as t:
+            members = [m for m in t.getmembers()
+                       if m.name.split("/")[0] in _BUNDLE_PARTS and ".." not in m.name and not m.name.startswith("/")
+                       and (m.isfile() or m.isdir())]
+            t.extractall(out, members=members)
+        archive.unlink()
+        if not (out / "source").is_dir() or (with_db and not (out / "glowbasket.db").is_file()):
+            return "the download was incomplete"
+        for part in _BUNDLE_PARTS:
+            if part == "glowbasket.db" and not with_db:
+                continue
+            dest = data_dir / part
+            if dest.is_dir():
+                shutil.rmtree(dest)
+            elif dest.exists():
+                dest.unlink()
+            shutil.move(str(out / part), str(dest))
+        return ""
+    except Exception as e:                                     # offline, GitHub down, disk full: build instead
+        return f"{type(e).__name__}: {e}"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def rebuild_data(src: str | Path, truth: str | Path, db_path: str | Path, use_bundle: bool = False) -> dict:
+    """Throw away the demo files and build them again, then load them. About two minutes. With use_bundle, the
+    files come from the ready-built copy when it can be downloaded (much faster), and are only loaded."""
     from ..config import DEMO_SCALE
     from ..pipeline import run_pipeline
     from ..synth.extend_days import extend
     from ..synth.generate import generate
     src, truth = Path(src), Path(truth)
+    if use_bundle and src.parent == truth.parent and not fetch_bundle(src.parent, with_db=False):
+        return run_pipeline(src, db_path)
     for d in (src, truth):
         if d.exists():
             shutil.rmtree(d)

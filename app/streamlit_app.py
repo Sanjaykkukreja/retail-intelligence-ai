@@ -65,13 +65,24 @@ _RESET_STATE = False             # the demo was rebuilt: old issues and history 
 from retail_intel.config import SOURCE_DIR as _SRC, TRUTH_DIR as _TRUTH
 if _is_demo() and not os.environ.get("RI_DB_PATH") and (
         not Path(DB_PATH).exists() or not demo_reset.is_current_scale(_SRC)):
-    with st.spinner("Building the demo business: a year of sales on the website, Amazon, Nykaa, Flipkart and quick "
-                    "commerce. This takes about two minutes, once..."):
-        _r = demo_reset.rebuild_data(_SRC, _TRUTH, DB_PATH)
-    if _r["status"] != "ok":
-        st.error("The data check stopped the build:\n\n" + _r["blockers"].to_string(index=False))
-        st.stop()
-    _EXTENDED = _RESET_STATE = True
+    # Streamlit's free machines start empty after every sleep. Download the ready-built demo (seconds); build it
+    # from scratch only if the download fails. One build at a time, even if several people open the app at once.
+    import fcntl
+    from retail_intel.config import DATA_DIR as _DATA
+    Path(_DATA).mkdir(parents=True, exist_ok=True)
+    with open(Path(_DATA) / ".build.lock", "w") as _lock:
+        fcntl.flock(_lock, fcntl.LOCK_EX)                        # a second visitor waits here for the first build
+        if not Path(DB_PATH).exists() or not demo_reset.is_current_scale(_SRC):
+            with st.spinner("Waking up: loading the demo business (about 30 seconds)..."):
+                _why = demo_reset.fetch_bundle(_DATA) if Path(DB_PATH).parent == Path(_DATA) else "custom path"
+            if _why:
+                with st.spinner("Building the demo business: a year of sales on the website, Amazon, Nykaa, "
+                                "Flipkart and quick commerce. This takes a few minutes..."):
+                    _r = demo_reset.rebuild_data(_SRC, _TRUTH, DB_PATH)
+                if _r["status"] != "ok":
+                    st.error("The data check stopped the build:\n\n" + _r["blockers"].to_string(index=False))
+                    st.stop()
+            _EXTENDED = _RESET_STATE = True
 elif not Path(DB_PATH).exists():
     from retail_intel.config import SOURCE_DIR, TRUTH_DIR
     from retail_intel.pipeline import run_pipeline

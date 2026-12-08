@@ -1364,7 +1364,7 @@ def demo_reset_panel():
         from retail_intel.config import SOURCE_DIR, TRUTH_DIR
         from retail_intel.platform import demo_reset, scheduler as sc
         with st.spinner("Rebuilding the demo..."):
-            r = demo_reset.rebuild_data(SOURCE_DIR, TRUTH_DIR, S.db_path)
+            r = demo_reset.rebuild_data(SOURCE_DIR, TRUTH_DIR, S.db_path, use_bundle=True)
             if r["status"] != "ok":
                 st.error("The data check stopped the rebuild:\n\n" + r["blockers"].to_string(index=False))
                 return
