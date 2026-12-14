@@ -84,7 +84,7 @@ A run checks outcomes and runs the routines (hand-overs, actions prepared for ap
 outside on its own.
 
 Two things trigger runs:
-- **GitHub Actions** wakes every 15 minutes and runs the agents only when a scheduled time has passed. This works even
+- **GitHub Actions** wakes every hour and runs the agents only when a scheduled time has passed. This works even
   when nobody has the app open. It shares state with the app through Supabase.
 - **The app** catches up when someone opens it, and picks up runs GitHub did while it slept.
 

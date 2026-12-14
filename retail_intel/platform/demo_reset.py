@@ -53,7 +53,11 @@ def fetch_bundle(data_dir: str | Path, with_db: bool = True, timeout: int = 60) 
     try:
         archive = tmp / "bundle.tar.xz"
         h = hashlib.sha256()
-        with urllib.request.urlopen(url, timeout=timeout) as r, archive.open("wb") as f:
+        req = urllib.request.Request(url)
+        tok = os.environ.get("RI_GITHUB_TOKEN", "").strip()
+        if tok and url.startswith("https://raw.githubusercontent.com/"):   # a private repo needs a read-only token
+            req.add_header("Authorization", f"token {tok}")
+        with urllib.request.urlopen(req, timeout=timeout) as r, archive.open("wb") as f:
             for chunk in iter(lambda: r.read(1 << 20), b""):
                 h.update(chunk)
                 f.write(chunk)

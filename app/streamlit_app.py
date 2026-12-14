@@ -49,7 +49,7 @@ try:
     for _k in ("ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_ROUTER_MODEL", "AGENT_PROVIDER", "OPENAI_API_KEY",
                "OPENAI_MODEL", "CLIENT_CONFIG_TOML", "SUPABASE_DB_URL",
                "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "DEMO_EMAIL_TO",
-               "APP_PASSWORD", "APP_PASSWORD_ROLE", "ADMIN_EMAILS", "ADMIN_PASSWORD"):
+               "APP_PASSWORD", "APP_PASSWORD_ROLE", "ADMIN_EMAILS", "ADMIN_PASSWORD", "RI_GITHUB_TOKEN"):
         if _k in st.secrets:
             os.environ[_k] = str(st.secrets[_k])        # always take the latest value from Secrets
 except Exception:  # no secrets configured (e.g. on a laptop) - fine

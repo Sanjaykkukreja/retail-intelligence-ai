@@ -8,7 +8,7 @@ Schedule (saved per client, editable in the app; the client file gives the start
 
 A tick asks: has a scheduled time passed since the last run? If yes, run the routine once (however many times were
 missed) and log it. Ticks come from two places, so the schedule holds whether or not anyone has the app open:
-    1. GitHub Actions every 15 minutes (python -m retail_intel tick), sharing state through Supabase
+    1. GitHub Actions every hour (python -m retail_intel tick), sharing state through Supabase
     2. the app itself when someone opens it (catch-up)
 A run never sends anything external on its own: it proposes, and proposals wait for approval (autonomy rules).
 """

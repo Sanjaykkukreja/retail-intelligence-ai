@@ -57,7 +57,7 @@ def _print_result(r) -> None:
 
 
 def _tick(force: bool = False) -> int:
-    """Scheduled run (GitHub Actions every 15 minutes, or any cron): restore shared state from Supabase, run the agent
+    """Scheduled run (GitHub Actions every hour, or any cron): restore shared state from Supabase, run the agent
     routine only if a scheduled time has passed (or always with run-routines), save state back. Data is rebuilt
     only when a run is due, so idle ticks take seconds."""
     from datetime import datetime, timezone
